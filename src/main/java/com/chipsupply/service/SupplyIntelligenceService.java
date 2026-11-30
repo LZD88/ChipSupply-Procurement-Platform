@@ -38,6 +38,8 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class SupplyIntelligenceService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ProcurementAnalyticsService analytics;
     private static final int LOOKBACK_DAYS = 180;
 
     private final InventoryMapper inventoryMapper;
@@ -48,6 +50,7 @@ public class SupplyIntelligenceService {
     private final LogisticsMapper logisticsMapper;
 
     public Map<String, Object> replenishmentForecast() {
+        if (analytics != null) return analytics.legacy("replenishment");
         List<Inventory> inventories = inventoryMapper.selectList(null);
         Map<Long, Part> parts = partMapper.selectList(null).stream()
                 .collect(Collectors.toMap(Part::getId, part -> part));
@@ -145,6 +148,7 @@ public class SupplyIntelligenceService {
     }
 
     public Map<String, Object> supplierRiskRadar() {
+        if (analytics != null) return analytics.legacy("supplier-risks");
         List<Supplier> suppliers = supplierMapper.selectList(null);
         List<Part> parts = partMapper.selectList(null);
         Map<Long, Part> partMap = parts.stream().collect(Collectors.toMap(Part::getId, part -> part));
@@ -236,6 +240,7 @@ public class SupplyIntelligenceService {
     }
 
     public Map<String, Object> orderAnomalies() {
+        if (analytics != null) return analytics.legacy("order-anomalies");
         LocalDate today = LocalDate.now();
         LocalDateTime now = LocalDateTime.now();
         List<PurchaseOrder> orders = purchaseOrderMapper.selectList(null);
@@ -314,7 +319,7 @@ public class SupplyIntelligenceService {
         return response;
     }
 
-    private static String replenishmentReason(String level, int current, int safety, double coverage, int leadTime) {
+    static String replenishmentReason(String level, int current, int safety, double coverage, int leadTime) {
         if (current <= safety) {
             return "现有库存已触及安全库存，建议优先补货";
         }
@@ -327,7 +332,7 @@ public class SupplyIntelligenceService {
         return "库存覆盖期充足，当前保持监控即可";
     }
 
-    private static String supplierRecommendation(String level, double onTimeRate, Integer status) {
+    static String supplierRecommendation(String level, double onTimeRate, Integer status) {
         if (!Objects.equals(status, 1)) {
             return "暂停新增订单，完成供应商准入或合作状态复核";
         }
@@ -343,7 +348,7 @@ public class SupplyIntelligenceService {
         return "供应表现稳定，可维持当前合作策略";
     }
 
-    private static String anomalyAction(String type) {
+    static String anomalyAction(String type) {
         return switch (type) {
             case "APPROVAL_STALLED" -> "提醒审批责任人并核对预算、数量与供应商信息";
             case "SHIPMENT_MISSING" -> "联系采购执行人与供应商补录发运信息";

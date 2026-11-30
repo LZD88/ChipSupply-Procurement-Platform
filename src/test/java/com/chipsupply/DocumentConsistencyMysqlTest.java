@@ -1,0 +1,210 @@
+package com.chipsupply;
+
+import com.chipsupply.common.exception.DocumentConflictException;
+import com.chipsupply.config.MyBatisPlusConfig;
+import com.chipsupply.entity.*;
+import com.chipsupply.infrastructure.RedisHotDataService;
+import com.chipsupply.service.*;
+import com.chipsupply.service.impl.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.annotation.MapperScan;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.sql.DataSource;
+import java.math.BigDecimal;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@SpringJUnitConfig(DocumentConsistencyMysqlTest.Config.class)
+@EnabledIfEnvironmentVariable(named="CHIP_TEST_DB_URL", matches=".*chip_reliability_test_[0-9a-f]{12}.*")
+class DocumentConsistencyMysqlTest {
+    @Configuration @EnableTransactionManagement @MapperScan("com.chipsupply.mapper")
+    @Import({MyBatisPlusConfig.class, PurchaseOrderServiceImpl.class, InventoryServiceImpl.class,
+             BusinessEventService.class, ReconciliationService.class, ProcurementAnalyticsService.class, SupplyIntelligenceService.class})
+    static class Config {
+        @Bean DataSource dataSource() {
+            return new DriverManagerDataSource(System.getenv("CHIP_TEST_DB_URL"), System.getenv("CHIP_TEST_DB_USER"), System.getenv("CHIP_TEST_DB_PASSWORD"));
+        }
+        @Bean JdbcTemplate jdbc(DataSource source) { return new JdbcTemplate(source); }
+        @Bean ObjectMapper objectMapper() { return new ObjectMapper().findAndRegisterModules(); }
+        @Bean AtomicBoolean failSecondPart() { return new AtomicBoolean(); }
+        @Bean RedisHotDataService hotData(AtomicBoolean failSecondPart) {
+            RedisHotDataService service = mock(RedisHotDataService.class);
+            when(service.withInventoryLock(anyLong(), any())).thenAnswer(call -> {
+                if (failSecondPart.get() && call.<Long>getArgument(0) == 2L) throw new IllegalStateException("injected stock failure");
+                return call.<Supplier<Boolean>>getArgument(1).get();
+            });
+            return service;
+        }
+    }
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PurchaseOrderService orders;
+    @Autowired ReconciliationService reconciliation;
+    @Autowired PlatformTransactionManager transactions;
+    @Autowired AtomicBoolean failSecondPart;
+    @Autowired ProcurementAnalyticsService analytics;
+    @Autowired com.chipsupply.mapper.InventoryMapper inventoryMapper;
+    @Autowired com.chipsupply.mapper.PartMapper partMapper;
+    @Autowired com.chipsupply.mapper.SupplierMapper supplierMapper;
+    @Autowired com.chipsupply.mapper.PurchaseOrderMapper orderMapper;
+    @Autowired com.chipsupply.mapper.OrderDetailMapper detailMapper;
+    @Autowired com.chipsupply.mapper.LogisticsMapper logisticsMapper;
+
+    @BeforeEach void fixture() {
+        assertTrue(System.getenv("CHIP_TEST_DB_URL").matches(".*/chip_reliability_test_[0-9a-f]{12}\\?.*"));
+        failSecondPart.set(false);
+        for (String table : List.of("event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier")) jdbc.update("DELETE FROM " + table);
+        jdbc.update("INSERT INTO supplier(id,supplier_code,name) VALUES(1,'S-1','Fixture supplier')");
+        jdbc.update("INSERT INTO part(id,part_code,name,purchase_price,supplier_id) VALUES(1,'P-1','Part one',2.00,1),(2,'P-2','Part two',2.00,1)");
+        for (long id : List.of(1L,2L)) {
+            jdbc.update("INSERT INTO purchase_order(id,order_number,total_amount,status) VALUES(?,?,20.00,1)", id,"PO-"+id);
+            jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) VALUES(?,1,10,2.00)", id);
+        }
+    }
+    PurchaseOrderWithDetails edit() {
+        PurchaseOrderWithDetails order = new PurchaseOrderWithDetails(); order.setId(1L);
+        OrderDetailWithPart detail = new OrderDetailWithPart(); detail.setPartId(1L); detail.setQuantity(12); detail.setUnitPrice(new BigDecimal("2.00"));
+        order.setOrderDetail(List.of(detail)); return order;
+    }
+    int status() { return jdbc.queryForObject("SELECT status FROM purchase_order WHERE id=1", Integer.class); }
+    int count(String table) { return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class); }
+
+    @Test void approvalBeforeEditRejectsStaleContent() throws Exception {
+        var pool=Executors.newFixedThreadPool(2); var holding=new CountDownLatch(1); var release=new CountDownLatch(1);
+        try {
+            Future<?> approve=pool.submit(() -> new TransactionTemplate(transactions).execute(s -> { orders.updateOrderStatus(1L,2); holding.countDown(); await(release); return null; }));
+            assertTrue(holding.await(5,TimeUnit.SECONDS));
+            Future<?> edit=pool.submit(() -> orders.updateById(edit()));
+            Thread.sleep(150); assertFalse(edit.isDone()); release.countDown(); approve.get(5,TimeUnit.SECONDS);
+            assertInstanceOf(DocumentConflictException.class, assertThrows(ExecutionException.class, () -> edit.get(5,TimeUnit.SECONDS)).getCause());
+            assertEquals(2,status()); assertEquals(10,jdbc.queryForObject("SELECT quantity FROM order_detail WHERE order_id=1",Integer.class));
+        } finally { release.countDown(); pool.shutdownNow(); }
+    }
+    @Test void editBeforeApprovalCommitsWholeDetailsAndAmount() throws Exception {
+        var pool=Executors.newFixedThreadPool(2); var holding=new CountDownLatch(1); var release=new CountDownLatch(1);
+        try {
+            Future<?> edit=pool.submit(() -> new TransactionTemplate(transactions).execute(s -> { orders.updateById(edit()); holding.countDown(); await(release); return null; }));
+            assertTrue(holding.await(5,TimeUnit.SECONDS));
+            Future<?> approve=pool.submit(() -> orders.updateOrderStatus(1L,2));
+            Thread.sleep(150); assertFalse(approve.isDone()); release.countDown(); edit.get(5,TimeUnit.SECONDS); approve.get(5,TimeUnit.SECONDS);
+            assertEquals(2,status()); assertEquals(new BigDecimal("24.00"),jdbc.queryForObject("SELECT total_amount FROM purchase_order WHERE id=1",BigDecimal.class));
+            assertEquals(12,jdbc.queryForObject("SELECT quantity FROM order_detail WHERE order_id=1",Integer.class));
+        } finally { release.countDown(); pool.shutdownNow(); }
+    }
+    @Test void concurrentInvoiceNumberCollisionDoesNotOverwriteWinner() throws Exception {
+        var pool=Executors.newFixedThreadPool(2); var start=new CountDownLatch(1);
+        try {
+            List<Future<Boolean>> results=new ArrayList<>();
+            for(long id: List.of(1L,2L)) results.add(pool.submit(() -> { await(start); try { reconciliation.saveInvoice(id,"SHARED-1",10,new BigDecimal("20.00"),null); return true; } catch(DocumentConflictException e) { return false; } }));
+            start.countDown(); int successes=0; for(var result:results) if(result.get(10,TimeUnit.SECONDS)) successes++;
+            assertEquals(1,successes); assertEquals(1,count("supplier_invoice"));
+            long owner=jdbc.queryForObject("SELECT order_id FROM supplier_invoice",Long.class);
+            reconciliation.saveInvoice(owner,"SHARED-1",11,new BigDecimal("22.00"),null);
+            assertEquals(11,jdbc.queryForObject("SELECT invoice_quantity FROM supplier_invoice",Integer.class));
+            assertThrows(DocumentConflictException.class,()->reconciliation.saveInvoice(owner==1?2L:1L,"SHARED-1",999,new BigDecimal("1.00"),null));
+            assertEquals(owner,jdbc.queryForObject("SELECT order_id FROM supplier_invoice",Long.class));
+            assertEquals(11,jdbc.queryForObject("SELECT invoice_quantity FROM supplier_invoice",Integer.class));
+        } finally { start.countDown(); pool.shutdownNow(); }
+    }
+    @Test void receiptMismatchFailsBeforePostingAndToleranceIsInclusive() {
+        jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
+        reconciliation.saveReceipt(1L,9,new BigDecimal("20.00"),"Receiver","A");
+        assertThrows(DocumentConflictException.class,()->orders.updateOrderStatus(1L,4));
+        assertEquals(3,status()); assertEquals(0,count("inventory"));
+        reconciliation.saveReceipt(1L,10,new BigDecimal("21.01"),"Receiver","A");
+        assertThrows(DocumentConflictException.class,()->orders.updateOrderStatus(1L,4));
+        reconciliation.saveReceipt(1L,10,new BigDecimal("21.00"),"Receiver","A");
+        assertTrue(orders.updateOrderStatus(1L,4));
+        assertThrows(DocumentConflictException.class,()->reconciliation.saveReceipt(1L,11,new BigDecimal("22.00"),"Receiver","A"));
+        assertEquals(10,jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1",Integer.class));
+    }
+    @Test void simultaneousStoragePostsOnceAndCreatesReceipt() throws Exception {
+        jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
+        var pool=Executors.newFixedThreadPool(2); var start=new CountDownLatch(1);
+        try {
+            var work=(Callable<Boolean>) () -> { await(start); try{return orders.updateOrderStatus(1L,4);}catch(DocumentConflictException e){return false;} };
+            var a=pool.submit(work);var b=pool.submit(work);start.countDown();assertNotEquals(a.get(10,TimeUnit.SECONDS),b.get(10,TimeUnit.SECONDS));
+            assertEquals(4,status()); assertEquals(1,count("goods_receipt"));
+            assertEquals(10,jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1",Integer.class));
+        } finally {start.countDown();pool.shutdownNow();}
+    }
+    @Test void failureOfSecondMaterialRollsBackStockStatusAndEvents() {
+        jdbc.update("UPDATE purchase_order SET status=3,total_amount=40.00 WHERE id=1");
+        jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) VALUES(1,2,10,2.00)");
+        failSecondPart.set(true);
+        assertThrows(IllegalStateException.class,()->orders.updateOrderStatus(1L,4));
+        assertEquals(3,status()); assertEquals(0,count("inventory")); assertEquals(0,count("goods_receipt"));
+        assertEquals(0,count("business_event")); assertEquals(0,count("outbox_event"));
+    }
+    @Test void historicalAuditOnlyReadsAndFindsDiscrepancies() throws Exception {
+        jdbc.update("UPDATE purchase_order SET status=4 WHERE id=1");
+        String sql=java.nio.file.Files.readString(java.nio.file.Path.of("scripts/audit_document_consistency.sql"));
+        assertEquals(1,jdbc.queryForList(sql).size());
+        assertEquals(4,status());assertEquals(0,count("inventory"));assertEquals(0,count("goods_receipt"));
+    }
+    @Test void repeatedSchemaStartupNeverRepairsHistoricalBusinessEvidence() throws Exception {
+        jdbc.update("UPDATE purchase_order SET status=4 WHERE id=1");
+        var initializer=new com.chipsupply.init.DatabaseInitializer(jdbc.getDataSource(),jdbc,transactions);
+        org.springframework.test.util.ReflectionTestUtils.setField(initializer,"enabled",true);
+        org.springframework.test.util.ReflectionTestUtils.setField(initializer,"seedData",false);
+        initializer.run(new org.springframework.boot.DefaultApplicationArguments(new String[0]));
+        initializer.run(new org.springframework.boot.DefaultApplicationArguments(new String[0]));
+        assertEquals(0,count("goods_receipt"));assertEquals(0,count("supplier_invoice"));assertEquals(0,count("business_event"));assertEquals(0,count("inventory"));
+    }
+    @Test void analyticsAreEquivalentPaginatedAndSummariesDoNotChange() {
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,5,10),(2,1000,10)");
+        jdbc.update("UPDATE purchase_order SET status=4,expected_delivery_date=CURDATE(),actual_delivery_date=CURDATE() WHERE id=1");
+        jdbc.update("UPDATE purchase_order SET order_time=DATE_SUB(NOW(),INTERVAL 5 DAY) WHERE id=2");
+        SupplyIntelligenceService reference=new SupplyIntelligenceService(inventoryMapper,partMapper,supplierMapper,orderMapper,detailMapper,logisticsMapper);
+        List<Map<String,Object>> replenishment=(List<Map<String,Object>>)reference.replenishmentForecast().get("items");
+        Map<String,Object> first=analytics.page("replenishment",1,1,null,null);
+        Map<String,Object> second=analytics.page("replenishment",2,1,null,null);
+        assertEquals(first.get("summary"),second.get("summary"));assertEquals(2L,((Number)first.get("total")).longValue());
+        Map<String,Object> actual=((List<Map<String,Object>>)first.get("items")).get(0);
+        Map<String,Object> expected=replenishment.stream().filter(r->r.get("partId").equals(actual.get("partId"))).findFirst().orElseThrow();
+        for(String field:List.of("dailyDemand","coverageDays","recommendedQuantity","riskScore","reorderPoint","estimatedAmount"))
+            assertEquals(0,new BigDecimal(expected.get(field).toString()).compareTo(new BigDecimal(actual.get(field).toString())),field);
+        assertNotNull(actual.get("demandBasis"));
+        Map<String,Object> expectedRisk=((List<Map<String,Object>>)reference.supplierRiskRadar().get("items")).get(0);
+        Map<String,Object> actualRisk=((List<Map<String,Object>>)analytics.page("supplier-risks",1,20,null,null).get("items")).get(0);
+        assertEquals(expectedRisk.get("riskScore"),((Number)actualRisk.get("riskScore")).intValue());
+        assertEquals(reference.orderAnomalies().get("items") instanceof List<?> l?l.size():-1,((List<?>)analytics.page("order-anomalies",1,20,null,null).get("items")).size());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->analytics.page("replenishment",1,101,null,null));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->analytics.page("replenishment",1,20,null,"MATCHED"));
+        assertEquals(1L,((Number)analytics.page("replenishment",1,20,"Part one",null).get("total")).longValue());
+    }
+    @Test void reconciliationPageUsesGlobalSummaryAndOrderOnlyRecheck() {
+        reconciliation.saveReceipt(1L,10,new BigDecimal("20.00"),"Receiver","A");
+        reconciliation.saveInvoice(1L,"INVOICE-1",10,new BigDecimal("21.00"),null);
+        Map<String,Object> first=analytics.page("reconciliation",1,1,null,null);
+        Map<String,Object> second=analytics.page("reconciliation",2,1,null,null);
+        assertEquals(first.get("summary"),second.get("summary"));
+        assertEquals("MATCHED",analytics.reconcileOne(1L).get("matchStatus"));
+        assertEquals("WAITING",analytics.reconcileOne(2L).get("matchStatus"));
+    }
+    @Test void fixedClockDefaultDemandAndStableTieBreakers() {
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,100,30),(2,100,30)");
+        var fixed=new ProcurementAnalyticsService(jdbc,java.time.Clock.fixed(java.time.Instant.parse("2020-01-01T00:00:00Z"),java.time.ZoneOffset.UTC));
+        // Future order history is deliberately excluded from this no-completed-history fixture.
+        var first=fixed.page("replenishment",1,1,null,null);var second=fixed.page("replenishment",2,1,null,null);
+        var a=((List<Map<String,Object>>)first.get("items")).get(0);var b=((List<Map<String,Object>>)second.get("items")).get(0);
+        assertEquals(1L,((Number)a.get("partId")).longValue());assertEquals(2L,((Number)b.get("partId")).longValue());
+        assertEquals(1.0,((Number)a.get("dailyDemand")).doubleValue());assertTrue(a.get("demandBasis").toString().contains("默认需求"));
+        assertEquals(java.time.LocalDateTime.of(2020,1,1,0,0),first.get("generatedAt"));
+    }
+    static void await(CountDownLatch latch) { try { if(!latch.await(5,TimeUnit.SECONDS)) throw new IllegalStateException("test barrier timed out"); } catch(InterruptedException e){Thread.currentThread().interrupt();throw new RuntimeException(e);} }
+}

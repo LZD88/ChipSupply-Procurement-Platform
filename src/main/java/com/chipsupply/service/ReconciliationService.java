@@ -20,12 +20,15 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class ReconciliationService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ProcurementAnalyticsService analytics;
     private static final BigDecimal AMOUNT_TOLERANCE = new BigDecimal("1.00");
 
     private final JdbcTemplate jdbc;
     private final BusinessEventService eventService;
 
     public Map<String, Object> overview() {
+        if (analytics != null) return analytics.legacy("reconciliation");
         List<Map<String, Object>> raw = jdbc.queryForList("""
                 SELECT o.id AS orderId,o.order_number AS orderNumber,o.status AS orderStatus,
                        o.total_amount AS orderAmount,o.order_time AS orderTime,
@@ -117,7 +120,7 @@ public class ReconciliationService {
         } catch (DuplicateKeyException conflict) {
             throw invoiceConflict();
         }
-        Map<String, Object> result = overview().get("items") instanceof List<?> list
+        Map<String, Object> result = analytics != null ? analytics.reconcileOne(orderId) : overview().get("items") instanceof List<?> list
                 ? list.stream().filter(Map.class::isInstance).map(Map.class::cast)
                 .filter(item -> String.valueOf(orderId).equals(String.valueOf(item.get("orderId")))).findFirst().orElse(Map.of())
                 : Map.of();
