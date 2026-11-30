@@ -13,6 +13,9 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface PurchaseOrderMapper extends BaseMapper<PurchaseOrder> {
 
+    @org.apache.ibatis.annotations.Select("SELECT * FROM purchase_order WHERE id=#{id} AND deleted=0 FOR UPDATE")
+    PurchaseOrder lockById(@Param("id") Long id);
+
     /**
      * 物理删除订单（绕过 @TableLogic 软删除，直接从数据库删除）
      */

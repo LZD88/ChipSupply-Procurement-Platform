@@ -149,10 +149,10 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
     @Transactional(rollbackFor = Exception.class)
     public boolean updateById(PurchaseOrder order) {
         if (order == null || order.getId() == null) return false;
-        PurchaseOrder existing = getById(order.getId());
+        PurchaseOrder existing = baseMapper.lockById(order.getId());
         if (existing == null) return false;
         if (!OrderStatusEnum.PENDING_REVIEW.getCode().equals(existing.getStatus())) {
-            throw new BusinessException(ResultCode.ORDER_STATUS_ERROR, "订单进入审核后已锁定，不允许修改业务内容");
+            throw new com.chipsupply.common.exception.DocumentConflictException("ORDER_STATE_CONFLICT", "订单进入审核后已锁定，请刷新后核对，不允许修改业务内容");
         }
         checkStatus(order.getStatus());
         if (order.getStatus() != null && !order.getStatus().equals(existing.getStatus())) {
@@ -170,6 +170,8 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
             orderDetailMapper.physicalDeleteByOrderId(order.getId());
             saveDetails(order.getId(), details);
         }
+        eventService.record("PURCHASE_ORDER_UPDATED", "PURCHASE_ORDER", order.getId(), order.getId(),
+                "procurement-service", "待审核采购订单已修改", Map.of("detailsChanged", details != null));
         return true;
     }
 
@@ -178,17 +180,18 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
     public boolean updateOrderStatus(Long id, Integer status) {
         if (id == null || status == null) return false;
         checkStatus(status);
-        PurchaseOrder existing = getById(id);
+        PurchaseOrder existing = baseMapper.lockById(id);
         if (existing == null) return false;
         OrderStatusEnum current = OrderStatusEnum.getByCode(existing.getStatus());
         OrderStatusEnum target = OrderStatusEnum.getByCode(status);
         if (current == null || !current.canTransitionTo(target)) {
-            throw new BusinessException(ResultCode.ORDER_STATUS_ERROR,
+            throw new com.chipsupply.common.exception.DocumentConflictException("ORDER_STATE_CONFLICT",
                     "不允许从“" + (current == null ? existing.getStatus() : current.getDescription())
                             + "”流转到“" + (target == null ? status : target.getDescription()) + "”");
         }
+        if (target == OrderStatusEnum.STORED) reconciliationService.validateReceiptForPosting(id);
         if (baseMapper.transitionStatus(id, existing.getStatus(), status) != 1) {
-            throw new BusinessException(ResultCode.ORDER_STATUS_ERROR, "订单状态已被其他请求修改，请刷新后重试");
+            throw new com.chipsupply.common.exception.DocumentConflictException("ORDER_STATE_CONFLICT", "订单状态已被其他请求修改，请刷新后重试");
         }
         if (target == OrderStatusEnum.STORED) {
             List<OrderDetail> details = orderDetailMapper.selectList(

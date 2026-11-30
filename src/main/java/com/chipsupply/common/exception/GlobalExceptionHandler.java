@@ -25,10 +25,27 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    @ExceptionHandler(DocumentConflictException.class)
+    public org.springframework.http.ResponseEntity<Result<java.util.Map<String, String>>> handleDocumentConflict(DocumentConflictException e) {
+        return org.springframework.http.ResponseEntity.status(409).body(
+                new Result<>(409, e.getMessage(), java.util.Map.of("reason", e.getReason()), System.currentTimeMillis()));
+    }
+
+    @ExceptionHandler(org.springframework.dao.PessimisticLockingFailureException.class)
+    public org.springframework.http.ResponseEntity<Result<java.util.Map<String, String>>> handleLockConflict(Exception e) {
+        return org.springframework.http.ResponseEntity.status(409).body(new Result<>(409,
+                "数据正在被其他请求修改，请刷新后核对结果。", java.util.Map.of("reason", "ORDER_STATE_CONFLICT"), System.currentTimeMillis()));
+    }
+
     @ExceptionHandler(BusinessException.class)
     public Result<Void> handleBusinessException(BusinessException e) {
         log.warn("业务异常: {}", e.getMessage(), e);
         return Result.error(e.getCode(), e.getMessage());
+    }
+
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public org.springframework.http.ResponseEntity<Result<Void>> handleStatus(org.springframework.web.server.ResponseStatusException e) {
+        return org.springframework.http.ResponseEntity.status(e.getStatusCode()).body(Result.error(e.getStatusCode().value(),e.getReason()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
