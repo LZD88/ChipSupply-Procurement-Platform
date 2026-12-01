@@ -132,6 +132,8 @@ chipsupply:
     dead-letter-queue: ${CHIP_EVENT_DLQ:chipsupply.platform.events.dlq}
     consumer-name: ${CHIP_EVENT_CONSUMER:${HOSTNAME:local}-erp}
     dispatch-delay-ms: ${CHIP_OUTBOX_DELAY_MS:1000}
+    max-attempts: ${CHIP_OUTBOX_MAX_ATTEMPTS:8}
+    lease-seconds: ${CHIP_OUTBOX_LEASE_SECONDS:60}
   analytics:
     legacy-max-items: ${CHIP_ANALYTICS_LEGACY_MAX_ITEMS:1000}
   rate-limit:

@@ -3,6 +3,7 @@ package com.chipsupply;
 import com.chipsupply.infrastructure.OutboxDispatcher;
 import com.chipsupply.infrastructure.RabbitEventPublisher;
 import com.chipsupply.service.BusinessEventService;
+import com.chipsupply.service.OutboxDeliveryService;
 import com.chipsupply.tracing.TraceContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -24,6 +25,14 @@ class BusinessEventOutboxTest {
     @AfterEach
     void clearTrace() { TraceContext.clear(); }
 
+    @Test void scheduledDispatchWaitsForSchemaInitializationAndApplicationReadiness() {
+        OutboxDeliveryService delivery=mock(OutboxDeliveryService.class);
+        when(delivery.claimNext()).thenReturn(null);
+        OutboxDispatcher dispatcher=new OutboxDispatcher(delivery,mock(RabbitEventPublisher.class),new SimpleMeterRegistry());
+        dispatcher.scheduledDispatch();verifyNoInteractions(delivery);
+        dispatcher.onApplicationReady();dispatcher.scheduledDispatch();verify(delivery).claimNext();
+    }
+
     @Test
     void businessEventAndOutboxUseSameEventAndTraceIdentity() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
@@ -44,20 +53,19 @@ class BusinessEventOutboxTest {
 
     @Test
     void rabbitFailureKeepsOutboxPendingForRetry() {
-        JdbcTemplate jdbc = mock(JdbcTemplate.class);
-        when(jdbc.queryForList(anyString())).thenReturn(List.of(Map.of(
+        OutboxDeliveryService delivery = mock(OutboxDeliveryService.class);
+        when(delivery.claimNext()).thenReturn(Map.of(
                 "id", 1L, "event_id", "EVT-1", "event_type", "ORDER_CREATED",
                 "aggregate_type", "PURCHASE_ORDER", "aggregate_id", "9",
-                "trace_id", "TRACE-1", "payload_json", "{}", "retry_count", 0)));
+                "trace_id", "TRACE-1", "payload_json", "{}", "retry_count", 1,"lease_token","lease"));
         RabbitEventPublisher publisher = mock(RabbitEventPublisher.class);
         doThrow(new IllegalStateException("RabbitMQ down")).when(publisher).publish(anyMap());
-        OutboxDispatcher dispatcher = new OutboxDispatcher(jdbc, publisher, new SimpleMeterRegistry());
+        OutboxDispatcher dispatcher = new OutboxDispatcher(delivery, publisher, new SimpleMeterRegistry());
 
         dispatcher.dispatch();
 
-        ArgumentCaptor<Object[]> arguments = ArgumentCaptor.forClass(Object[].class);
-        verify(jdbc).update(contains("next_attempt_at"), arguments.capture());
-        assertTrue(String.valueOf(arguments.getValue()[0]).contains("RabbitMQ down"));
-        assertEquals(1L, arguments.getValue()[2]);
+        verify(delivery).failed(1L,"lease","IllegalStateException",1);
+        verify(delivery,never()).published(anyLong(),anyString());
+        verify(delivery,times(1)).claimNext();
     }
 }

@@ -296,6 +296,9 @@ CREATE TABLE IF NOT EXISTS `outbox_event` (
   `payload_json` longtext,
   `status` varchar(20) NOT NULL DEFAULT 'PENDING',
   `retry_count` int NOT NULL DEFAULT 0,
+  `lease_token` char(32) DEFAULT NULL,
+  `lease_until` datetime(6) DEFAULT NULL,
+  `delivery_revision` bigint NOT NULL DEFAULT 0,
   `next_attempt_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `last_error` varchar(500) DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -313,6 +316,32 @@ CREATE TABLE IF NOT EXISTS `event_consumption` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_event_consumer` (`consumer_name`,`event_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='消息消费去重日志';
+
+CREATE TABLE IF NOT EXISTS `procurement_issue` (
+  `kind` varchar(30) NOT NULL,
+  `order_id` bigint NOT NULL,
+  `assignee` varchar(50) DEFAULT NULL,
+  `deadline` date DEFAULT NULL,
+  `state` varchar(30) NOT NULL,
+  `note` varchar(1000) NOT NULL,
+  `revision` bigint NOT NULL,
+  `updated_by` varchar(50) NOT NULL,
+  `updated_at` datetime(6) NOT NULL,
+  `verified_at` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`kind`,`order_id`),
+  KEY `idx_issue_state` (`state`,`deadline`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `procurement_recovery_audit` (
+  `id` bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `actor` varchar(50) NOT NULL,
+  `action` varchar(50) NOT NULL,
+  `resource_key` varchar(120) NOT NULL,
+  `revision` bigint NOT NULL,
+  `detail_json` json NOT NULL,
+  `created_at` datetime(6) NOT NULL,
+  KEY `idx_recovery_resource` (`resource_key`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 演示单据和事件仅在 db/seed.sql 中初始化，结构迁移不得补录历史业务证据。
 

@@ -41,6 +41,7 @@ public class DatabaseInitializer implements ApplicationRunner {
             jdbc.execute("ALTER TABLE inventory ADD COLUMN version INT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号' AFTER warehouse_location");
         }
         AnalyticsIndexMigration.ensure(jdbc);
+        RecoverySchemaMigration.ensure(jdbc);
         if (!seedData) return;
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             if (jdbc.queryForObject("SELECT COUNT(*) FROM chip_dataset WHERE version='chip-supply-v3'", Integer.class) > 0) return;

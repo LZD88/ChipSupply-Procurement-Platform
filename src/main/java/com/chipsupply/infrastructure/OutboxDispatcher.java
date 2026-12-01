@@ -1,62 +1,41 @@
 package com.chipsupply.infrastructure;
 
+import com.chipsupply.service.OutboxDeliveryService;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-
-import java.util.List;
 import java.util.Map;
 
-/** MySQL Outbox -> RabbitMQ。发布失败保留 PENDING，稍后指数退避重试。 */
-@Component
-@RequiredArgsConstructor
+/** Claim just before publishing; never queue expiring leases behind a slow broker. */
+@Component @RequiredArgsConstructor
 public class OutboxDispatcher {
-    private static final Logger log = LoggerFactory.getLogger(OutboxDispatcher.class);
-    private final JdbcTemplate jdbc;
+    private static final Logger log=LoggerFactory.getLogger(OutboxDispatcher.class);
+    private final OutboxDeliveryService delivery;
     private final RabbitEventPublisher publisher;
     private final MeterRegistry metrics;
-
-    @Scheduled(fixedDelayString = "${chipsupply.events.dispatch-delay-ms:1000}")
+    private volatile boolean applicationReady;
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void onApplicationReady(){applicationReady=true;}
+    @Scheduled(fixedDelayString="${chipsupply.events.dispatch-delay-ms:1000}",initialDelayString="${chipsupply.events.dispatch-initial-delay-ms:10000}")
+    public void scheduledDispatch(){if(applicationReady)dispatch();}
     public void dispatch() {
-        List<Map<String, Object>> rows = jdbc.queryForList("""
-                SELECT id,event_id,event_type,aggregate_type,aggregate_id,trace_id,payload_json,retry_count
-                FROM outbox_event WHERE status='PENDING' AND next_attempt_at<=NOW()
-                ORDER BY id LIMIT 50
-                """);
-        for (Map<String, Object> row : rows) publish(row);
-    }
-
-    private void publish(Map<String, Object> row) {
-        long id = ((Number) row.get("id")).longValue();
-        int retry = ((Number) row.get("retry_count")).intValue();
-        try {
-            publisher.publish(Map.of(
-                    "eventId", String.valueOf(row.get("event_id")),
-                    "eventType", String.valueOf(row.get("event_type")),
-                    "aggregateType", String.valueOf(row.get("aggregate_type")),
-                    "aggregateId", String.valueOf(row.get("aggregate_id")),
-                    "traceId", String.valueOf(row.get("trace_id")),
-                    "payload", String.valueOf(row.get("payload_json"))));
-            jdbc.update("UPDATE outbox_event SET status='PUBLISHED',published_at=NOW(),last_error=NULL WHERE id=? AND status='PENDING'", id);
-            metrics.counter("chipsupply.outbox.published").increment();
-        } catch (Exception exception) {
-            int seconds = Math.min(300, 1 << Math.min(retry, 8));
-            jdbc.update("""
-                    UPDATE outbox_event SET retry_count=retry_count+1,last_error=?,
-                    next_attempt_at=DATE_ADD(NOW(),INTERVAL ? SECOND) WHERE id=? AND status='PENDING'
-                    """, abbreviate(exception.getMessage()), seconds, id);
-            metrics.counter("chipsupply.outbox.publish.failures").increment();
-            log.warn("RabbitMQ 暂不可用，Outbox {} 将在 {} 秒后重试: {}",
-                    row.get("event_id"), seconds, abbreviate(exception.getMessage()));
+        for(int i=0;i<50;i++) {
+            Map<String,Object> row=delivery.claimNext();if(row==null)return;
+            long id=((Number)row.get("id")).longValue();String token=String.valueOf(row.get("lease_token"));
+            try {
+                publisher.publish(Map.of("eventId",String.valueOf(row.get("event_id")),"eventType",String.valueOf(row.get("event_type")),
+                        "aggregateType",String.valueOf(row.get("aggregate_type")),"aggregateId",String.valueOf(row.get("aggregate_id")),
+                        "traceId",String.valueOf(row.get("trace_id")),"payload",String.valueOf(row.get("payload_json"))));
+                if(delivery.published(id,token))metrics.counter("chipsupply.outbox.published").increment();
+            }catch(Exception error) {
+                if(delivery.failed(id,token,error.getClass().getSimpleName(),((Number)row.get("retry_count")).intValue()))
+                    metrics.counter("chipsupply.outbox.publish.failures").increment();
+                log.warn("Outbox delivery {} failed: {}",id,error.getClass().getSimpleName());
+                return; // Broker outage: do not fan failure into the whole pending batch.
+            }
         }
-    }
-
-    private String abbreviate(String value) {
-        if (value == null) return "unknown";
-        return value.length() > 480 ? value.substring(0, 480) : value;
     }
 }
