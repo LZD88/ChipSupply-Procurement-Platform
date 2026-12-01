@@ -94,6 +94,15 @@ public class ProcurementAnalyticsService {
     public static String successor(String kind) { return kind.equals("reconciliation")?"/api/v2/control-tower/reconciliation":"/api/v2/intelligence/"+kind; }
 
     @Transactional(readOnly=true)
+    public Map<String,Object> issueFacts(String kind,Long orderId) {
+        if(kind.equals("reconciliation")) return reconcileOne(orderId);
+        if(!kind.equals("order-anomalies")) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"问题类别无效");
+        String single=singleOrderAnomalySql();
+        List<Map<String,Object>> rows=jdbc.queryForList(single,Map.of("now",LocalDateTime.now(clock),"issueId",orderId));
+        return rows.isEmpty()?Map.of():decorate(kind,rows.get(0));
+    }
+
+    @Transactional(readOnly=true)
     public Map<String,Object> reconcileOne(Long orderId) {
         String single=queries.get("reconciliation").replace("/* single-order-detail */","AND od.order_id=:id").replace("/* single-order */","AND o.id=:id");
         List<Map<String,Object>> rows=jdbc.queryForList(single,Map.of("id",orderId));
@@ -101,6 +110,16 @@ public class ProcurementAnalyticsService {
     }
 
     public String explainSql(String kind) { return "SELECT * FROM ("+queries.get(kind)+") facts LIMIT 20"; }
+
+    /** Explicit source predicates keep a single-order check independent of unrelated history. */
+    public String singleOrderAnomalySql() {
+        String sql=queries.get("order-anomalies");
+        for(String marker:List.of("/* target-logistics */","/* target-detail */","/* target-order */"))
+            if(sql.indexOf(marker)<0||sql.indexOf(marker)!=sql.lastIndexOf(marker))throw new IllegalStateException("Missing or repeated analytics target marker: "+marker);
+        return sql.replace("/* target-logistics */","AND order_id=:issueId")
+                .replace("/* target-detail */","AND d.order_id=:issueId")
+                .replace("/* target-order */","AND o.id=:issueId");
+    }
 
     private Map<String,Object> decorate(String kind,Map<String,Object> original) {
         Map<String,Object> row=new LinkedHashMap<>(original);

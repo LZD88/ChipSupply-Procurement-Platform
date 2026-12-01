@@ -26,7 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(classes=DocumentConflictApiTest.App.class) @AutoConfigureMockMvc
 class DocumentConflictApiTest {
     @Configuration @EnableAutoConfiguration(exclude={DataSourceAutoConfiguration.class,UserDetailsServiceAutoConfiguration.class})
-    @Import({SecurityConfig.class,JwtAuthenticationFilter.class,ProcurementControlController.class,com.chipsupply.controller.ProcurementAnalyticsController.class,GlobalExceptionHandler.class})
+    @Import({SecurityConfig.class,JwtAuthenticationFilter.class,ProcurementControlController.class,com.chipsupply.controller.ProcurementAnalyticsController.class,com.chipsupply.controller.ProcurementRecoveryController.class,GlobalExceptionHandler.class})
     static class App {}
     @Autowired MockMvc mvc;
     @MockBean JwtService jwt;
@@ -34,6 +34,8 @@ class DocumentConflictApiTest {
     @MockBean ReconciliationService reconciliation;
     @MockBean BusinessEventService events;
     @MockBean ProcurementAnalyticsService analytics;
+    @MockBean ProcurementIssueService issues;
+    @MockBean OutboxDeliveryService delivery;
     void login(String role) {
         Claims claims=mock(Claims.class);when(claims.getSubject()).thenReturn("fixture");when(jwt.parse("test-session")).thenReturn(claims);
         User user=new User();user.setId(1L);user.setUsername("fixture");user.setRole(role);user.setStatus(1);
@@ -58,5 +60,34 @@ class DocumentConflictApiTest {
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v2/intelligence/replenishment")).andExpect(status().isUnauthorized());
         login("AGENT");when(analytics.page("replenishment",1,20,null,null)).thenReturn(java.util.Map.of("items",java.util.List.of(),"total",0));
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v2/intelligence/replenishment").header("Authorization","Bearer test-session")).andExpect(status().isOk());
+    }
+    @Test void recoveryMutationsKeepExplicitHumanRoles() throws Exception {
+        login("AGENT");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/issues?kind=reconciliation").header("Authorization","Bearer test-session")).andExpect(status().isForbidden());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/control-tower/issues/reconciliation/1").header("Authorization","Bearer test-session").contentType("application/json").content("{\"revision\":0,\"state\":\"OPEN\",\"note\":\"check\"}")).andExpect(status().isForbidden());
+        login("AUDITOR");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/control-tower/outbox/1/retry").header("Authorization","Bearer test-session").contentType("application/json").content("{\"revision\":1}")).andExpect(status().isForbidden());
+        login("PURCHASE");
+        when(issues.save(anyString(),anyLong(),any(),anyString())).thenReturn(java.util.Map.of("revision",1));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/control-tower/issues/reconciliation/1").header("Authorization","Bearer test-session").contentType("application/json").content("{\"revision\":0,\"state\":\"OPEN\",\"note\":\"check\"}")).andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(1));
+        verify(issues).save(eq("reconciliation"),eq(1L),any(),eq("fixture"));
+    }
+    @Test void manualVerifiedStateIsRejectedAndLegacyLimitHasMigrationLink() throws Exception {
+        login("PURCHASE");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/control-tower/issues/reconciliation/1").header("Authorization","Bearer test-session").contentType("application/json").content("{\"revision\":0,\"state\":\"VERIFIED\",\"note\":\"check\"}")).andExpect(jsonPath("$.code").value(400));
+        when(reconciliation.overview()).thenThrow(new LegacyAnalyticsLimitException("reconciliation",1000,1001));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/reconciliation").header("Authorization","Bearer test-session")).andExpect(status().isConflict()).andExpect(header().string("Deprecation","true")).andExpect(jsonPath("$.data.successor").value("/api/v2/control-tower/reconciliation"));
+    }
+    @Test void outboxPagingKeepsDefaultsExplicitQueriesAndReadPermissions() throws Exception {
+        var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/outbox");
+        mvc.perform(get).andExpect(status().isUnauthorized());
+        login("AGENT");mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/outbox").header("Authorization","Bearer test-session")).andExpect(status().isForbidden());
+        login("AUDITOR");when(delivery.overview(1,20,null)).thenReturn(java.util.Map.of("items",java.util.List.of(),"total",0,"hasMore",false));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/outbox").header("Authorization","Bearer test-session")).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        when(delivery.overview(6,50,"DEAD")).thenReturn(java.util.Map.of("items",java.util.List.of(),"total",251,"hasMore",true));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/outbox?page=6&size=50&status=DEAD").header("Authorization","Bearer test-session")).andExpect(status().isOk()).andExpect(jsonPath("$.data.hasMore").value(true));
+        verify(delivery).overview(6,50,"DEAD");
+        when(delivery.overview(1,101,null)).thenThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,"invalid size"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/control-tower/outbox?size=101").header("Authorization","Bearer test-session")).andExpect(status().isUnprocessableEntity());
     }
 }
