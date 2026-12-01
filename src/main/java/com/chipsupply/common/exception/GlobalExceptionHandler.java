@@ -25,6 +25,14 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    @ExceptionHandler(LegacyAnalyticsLimitException.class)
+    public org.springframework.http.ResponseEntity<Result<java.util.Map<String,Object>>> handleLegacyLimit(LegacyAnalyticsLimitException e) {
+        return org.springframework.http.ResponseEntity.status(409).header("Deprecation","true")
+                .header("Link","<"+e.getSuccessor()+">; rel=\"successor-version\"")
+                .body(new Result<>(409,e.getMessage(),java.util.Map.of("reason","LEGACY_ANALYTICS_LIMIT",
+                        "successor",e.getSuccessor(),"maxItems",e.getLimit(),"total",e.getTotal()),System.currentTimeMillis()));
+    }
+
     @ExceptionHandler(DocumentConflictException.class)
     public org.springframework.http.ResponseEntity<Result<java.util.Map<String, String>>> handleDocumentConflict(DocumentConflictException e) {
         return org.springframework.http.ResponseEntity.status(409).body(

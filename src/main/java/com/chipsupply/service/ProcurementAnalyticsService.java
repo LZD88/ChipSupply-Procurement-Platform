@@ -21,6 +21,8 @@ import java.util.*;
 public class ProcurementAnalyticsService {
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Value("${chipsupply.analytics.legacy-max-items:1000}")
+    private int legacyMaxItems=1000;
     private final Map<String,String> queries=new HashMap<>();
     @Autowired public ProcurementAnalyticsService(JdbcTemplate jdbc) { this(jdbc,Clock.systemDefaultZone()); }
     public ProcurementAnalyticsService(JdbcTemplate jdbc,Clock clock) {
@@ -33,6 +35,10 @@ public class ProcurementAnalyticsService {
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> page(String kind,int page,int size,String q,String level) {
+        return query(kind,page,size,q,level,false);
+    }
+
+    private Map<String,Object> query(String kind,int page,int size,String q,String level,boolean legacy) {
         if(!queries.containsKey(kind)||page<1||page>100000||size<1||size>100||q!=null&&q.length()>100
                 ||level!=null&&!level.isBlank()&&!(kind.equals("reconciliation")?Set.of("MATCHED","WAITING","DISCREPANCY"):Set.of("HIGH","MEDIUM","LOW")).contains(level)) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"页码、筛选条件无效，每页必须为 1–100 条");
@@ -53,6 +59,11 @@ public class ProcurementAnalyticsService {
         };
         Map<String,Object> summary=new LinkedHashMap<>(jdbc.queryForMap("SELECT "+summarySql+" FROM ("+filtered+") population",args));
         long total=((Number)summary.remove("total")).longValue();
+        if(legacy) {
+            int limit=Math.max(1,Math.min(10000,legacyMaxItems));
+            if(total>limit)throw new com.chipsupply.common.exception.LegacyAnalyticsLimitException(kind,limit,total);
+            args.put("size",limit); // One result query; never aggregate each compatibility page again.
+        }
         if(kind.equals("replenishment"))summary.put("model","近180天采购节奏 + 安全库存 + 供应商交期");
         if(kind.equals("supplier-risks"))summary.put("model","信用、履约、交期、合作状态、供应集中度五维评分");
         if(kind.equals("reconciliation"))summary.put("amountTolerance",new BigDecimal("1.00"));
@@ -75,12 +86,12 @@ public class ProcurementAnalyticsService {
     /** Compatibility endpoint only; bounded clients use page(). */
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> legacy(String kind) {
-        Map<String,Object> first=page(kind,1,100,null,null);
-        List<Map<String,Object>> items=new ArrayList<>((List<Map<String,Object>>)first.get("items"));
-        long total=((Number)first.get("total")).longValue();
-        for(int page=2;items.size()<total;page++)items.addAll((List<Map<String,Object>>)page(kind,page,100,null,null).get("items"));
-        return Map.of("summary",first.get("summary"),"items",items);
+        Map<String,Object> result=query(kind,1,100,null,null,true);
+        return Map.of("summary",result.get("summary"),"items",result.get("items"),
+                "migration",Map.of("deprecated",true,"successor",successor(kind),"maxItems",Math.max(1,Math.min(10000,legacyMaxItems))));
     }
+
+    public static String successor(String kind) { return kind.equals("reconciliation")?"/api/v2/control-tower/reconciliation":"/api/v2/intelligence/"+kind; }
 
     @Transactional(readOnly=true)
     public Map<String,Object> reconcileOne(Long orderId) {
