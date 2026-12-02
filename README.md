@@ -8,14 +8,6 @@
 ![RabbitMQ](https://img.shields.io/badge/RabbitMQ-3.13-FF6600?logo=rabbitmq&logoColor=white)
 ![MyBatis Plus](https://img.shields.io/badge/MyBatis--Plus-3.5-EF2D5E)
 
-## 使用手册
-
-第一次使用 ERP，可以从「决策中心」打开「智能补货」，按物料名称或编码找到目标物料，再点「查看库存预测」。逐日表会显示预计到货、预计耗用和日末库存。需要采购时，可从物料行选择「生成采购申请」并核对建议数量。
-
-登录、库存出入库、订单流转、三单对账和异常处理的详细步骤见 [ERP 采购协同平台操作手册](https://github.com/LZD88/ChipChain-Procurement-Agent/blob/main/docs/user-guide/README.md#erp-%E9%87%87%E8%B4%AD%E5%8D%8F%E5%90%8C%E5%B9%B3%E5%8F%B0)。
-
-![ERP 逐日库存预测示例，标注物料和预计缺货日期](https://raw.githubusercontent.com/LZD88/ChipChain-Procurement-Agent/main/docs/user-guide/images/erp-forecast.png)
-
 ## 项目定位
 
 本项目将芯片采购业务抽象为一套完整的供应链业务平台，并配套原生 Web 运营工作台。平台既可独立承载采购协同流程，也可作为 `ChipChain-Procurement-Agent` 的业务数据底座，通过稳定的 REST API 支撑多智能体查询、分析和订单执行。
@@ -67,6 +59,14 @@ flowchart LR
 | API 文档 | SpringDoc OpenAPI / Swagger UI |
 | 前端 | HTML、CSS、JavaScript |
 | 测试 | Spring Boot Test |
+
+## 使用手册
+
+第一次使用 ERP，可以从「决策中心」打开「智能补货」，按物料名称或编码找到目标物料，再点「查看库存预测」。逐日表会显示预计到货、预计耗用和日末库存。需要采购时，可从物料行选择「生成采购申请」并核对建议数量。
+
+登录、库存出入库、订单流转、三单对账和异常处理的详细步骤见 [ERP 采购协同平台操作手册](https://github.com/LZD88/ChipChain-Procurement-Agent/blob/main/docs/user-guide/README.md#erp-%E9%87%87%E8%B4%AD%E5%8D%8F%E5%90%8C%E5%B9%B3%E5%8F%B0)。
+
+![ERP 逐日库存预测示例，标注物料和预计缺货日期](https://raw.githubusercontent.com/LZD88/ChipChain-Procurement-Agent/main/docs/user-guide/images/erp-forecast.png)
 
 ## 快速开始
 
