@@ -98,10 +98,70 @@ function analyticsControls(data) {
 }
 function analyticsPagination(data) { return pagination({current:data.page,size:data.size,total:data.total,pages:Math.ceil(data.total/data.size)}); }
 async function replenishment() {
-  const data=await api('/v2/intelligence/replenishment?'+params({page:state.page,size:20,q:state.search}));const s=data.summary;
-  const controls=analyticsControls(data);
-  return `${controls}<div class="decision-summary"><article class="decision-lead"><span class="decision-kicker">REPLENISHMENT ENGINE · 可解释规则模型</span><h2>让补货发生在缺货之前。</h2><p>系统以近 180 天采购节奏作为需求代理，叠加安全库存、MOQ 与供应商交期计算建议。所有建议只生成待审核采购申请，不会自动下单。</p><div class="decision-method"><span>需求窗口<b>180 天</b></span><span>补货策略<b>交期 + 30 天覆盖</b></span><span>决策边界<b>人工审批</b></span></div></article><div class="decision-metrics"><article><small>高风险物料</small><strong>${num(s.highRiskCount)}</strong><span>需优先处理</span></article><article><small>建议补货</small><strong>${num(s.suggestedOrderCount)}</strong><span>笔候选采购</span></article><article><small>预计资金</small><strong>${money(s.estimatedReplenishmentAmount)}</strong><span>按当前采购价</span></article></div></div>
-  <section class="panel section-gap"><div class="panel-head"><div><h2>缺货风险队列</h2><small>${escapeHtml(s.model)} · 建议数量已按 MOQ 向上取整</small></div><span class="pill">每日动态评估</span></div>${data.items.length?table(['风险 / 芯片物料','当前水位','预计覆盖','补货触发点','建议补货','判断依据','操作'],data.items.map(x=>`<tr><td>${riskTag(x.riskLevel)}<div class="risk-part"><strong>${escapeHtml(x.partName)}</strong><span>${escapeHtml(x.partCode)} · ${escapeHtml(x.model||'')}</span></div></td><td class="mono">${num(x.currentQuantity)}<span class="model">安全库存 ${num(x.safetyStock)}</span></td><td><strong>${x.coverageDays} 天</strong><div class="coverage-track"><i style="width:${Math.min(100,Number(x.coverageDays)/Math.max(Number(x.leadTimeDays)+30,1)*100)}%"></i></div><span class="model">供应交期 ${x.leadTimeDays} 天</span></td><td class="mono">${num(x.reorderPoint)} 片</td><td><strong>${num(x.recommendedQuantity)} 片</strong><span class="model">${money(x.estimatedAmount)}</span></td><td class="reason-cell replenishment-reason">${escapeHtml(x.reason)}<span class="model">${escapeHtml(x.demandBasis)}</span><div class="replenishment-supplier"><span>供应商</span><strong>${escapeHtml(x.supplierName||'未关联供应商')}</strong></div></td><td>${x.recommendedQuantity>0&&hasRole('admin','purchase','agent')?`<button class="text-button" data-replenish="${x.partId}" data-quantity="${x.recommendedQuantity}">生成采购申请 →</button>`:'<span class="muted">持续监控</span>'}</td></tr>`)):'<div class="empty">暂无需要补货的物料。</div>'}</section>${analyticsPagination(data)}`;
+  const data = await api('/v2/intelligence/replenishment?' + params({page:state.page,size:20,q:state.search}));
+  const {items, summary} = data;
+  const rows = items.map(item => {
+    const risk = riskTag(item.riskLevel);
+    const shortage = item.firstShortageDate || '预测期内无缺口';
+    const pending = item.uncertainInboundQuantity > 0
+      ? `<span class="model">另有 ${num(item.uncertainInboundQuantity)} 片待核实</span>` : '';
+    const request = item.recommendedQuantity > 0 && hasRole('admin','purchase','agent')
+      ? `<button class="text-button" data-replenish="${item.partId}" data-quantity="${item.recommendedQuantity}">生成采购申请</button>` : '';
+    return `<tr>
+      <td>${risk}<div class="risk-part"><strong>${escapeHtml(item.partName)}</strong><span>${escapeHtml(item.partCode)} · ${escapeHtml(item.model||'')}</span></div></td>
+      <td class="mono">${num(item.currentQuantity)} 片<span class="model">安全库存 ${num(item.safetyStock)} 片</span></td>
+      <td>${num(item.inTransitQuantity)} 片${pending}</td>
+      <td><strong>${escapeHtml(shortage)}</strong><span class="model">标准交期 ${num(item.leadTimeDays)} 天</span></td>
+      <td><strong>${num(item.recommendedQuantity)} 片</strong><span class="model">${money(item.estimatedAmount)}</span></td>
+      <td class="reason-cell replenishment-reason">${escapeHtml(item.reason)}<span class="model">${escapeHtml(item.demandBasis)}</span></td>
+      <td><div class="replenishment-actions"><button class="text-button" data-replenishment-detail="${item.partId}">查看库存预测</button>${request}</div></td>
+    </tr>`;
+  });
+  return `${analyticsControls(data)}
+    <div class="decision-summary">
+      <article class="decision-lead"><h2>看清哪天会缺货</h2>
+        <p>结合现存库存、预计日耗用和在途订单的预计交货日，逐日计算库存。建议按最小起订量取整，采购申请提交后进入审核。</p>
+      </article>
+      <div class="decision-metrics">
+        <article><small>高风险物料</small><strong>${num(summary.highRiskCount)}</strong><span>需优先处理</span></article>
+        <article><small>建议补货</small><strong>${num(summary.suggestedOrderCount)}</strong><span>种物料</span></article>
+        <article><small>预计资金</small><strong>${money(summary.estimatedReplenishmentAmount)}</strong><span>按当前采购价</span></article>
+      </div>
+    </div>
+    <section class="panel section-gap">
+      <div class="panel-head"><div><h2>缺货风险队列</h2><small>${escapeHtml(summary.model)}</small></div></div>
+      ${rows.length ? table(['风险 / 芯片物料','现存库存','预测期内在途','首次缺货','建议补货','判断依据','操作'], rows) : '<div class="empty">暂无匹配的物料。</div>'}
+      ${analyticsPagination(data)}
+    </section>`;
+}
+let replenishmentDetailVersion = 0;
+async function replenishmentDetails(partId) {
+  const selected = ++replenishmentDetailVersion;
+  const viewRevision = revision;
+  const detail = await api('/v2/intelligence/replenishment/' + encodeURIComponent(partId));
+  if (selected !== replenishmentDetailVersion || viewRevision !== revision) return;
+  const dateLabel = value => escapeHtml(value || '预测期内无');
+  const count = (value, digits = 0) => Number(value).toLocaleString('zh-CN', {maximumFractionDigits:digits});
+  const rows = detail.timeline.map(day => `<tr>
+    <td>${dateLabel(day.date)}</td>
+    <td>${count(day.inboundQuantity)} 片</td>
+    <td>${count(day.expectedConsumption,2)} 片</td>
+    <td class="${day.projectedQuantity < 0 ? 'replenishment-gap' : ''}">${count(day.projectedQuantity,2)} 片</td>
+  </tr>`);
+  modal(detail.partName + ' · 库存预测', `
+    <p class="notice">${escapeHtml(detail.reason)}。</p>
+    <dl class="spec-list">
+      <div><dt>预测基准日</dt><dd>${dateLabel(detail.asOfDate)}</dd></div>
+      <div><dt>预计日耗用</dt><dd>${count(detail.dailyDemand,2)} 片</dd></div>
+      <div><dt>首次低于安全库存</dt><dd>${dateLabel(detail.firstSafetyBreachDate)}</dd></div>
+      <div><dt>首次库存缺口</dt><dd>${dateLabel(detail.firstShortageDate)}</dd></div>
+      <div><dt>逾期 / 未填到货日</dt><dd>${count(detail.overdueInboundQuantity)} / ${count(detail.undatedInboundQuantity)} 片</dd></div>
+      <div><dt>预测期后到货</dt><dd>${count(detail.laterInboundQuantity)} 片</dd></div>
+    </dl>
+    <p class="muted">${escapeHtml(detail.demandBasis)}。表格展示现存及在途库存，不含本次补货建议。</p>
+    <div class="replenishment-timeline section-gap" tabindex="0" aria-label="逐日库存预测">
+      ${table(['日期','预计到货','预计耗用','预计日末库存'],rows)}
+    </div>`);
 }
 async function supplierRisk() {
   const data=await api('/v2/intelligence/supplier-risks?'+params({page:state.page,size:20,q:state.search}));const s=data.summary;
@@ -214,6 +274,7 @@ function bindView() {
   document.querySelectorAll('[data-buy]').forEach(el=>el.onclick=()=>run(()=>newOrder(el.dataset.buy)));
   document.querySelectorAll('[data-order]').forEach(el=>el.onclick=()=>run(()=>orderDetails(el.dataset.order)));
   document.querySelectorAll('[data-replenish]').forEach(el=>el.onclick=()=>run(()=>newOrder(el.dataset.replenish,Number(el.dataset.quantity))));
+  document.querySelectorAll('[data-replenishment-detail]').forEach(el=>el.onclick=()=>run(()=>replenishmentDetails(el.dataset.replenishmentDetail)));
   document.querySelectorAll('[data-stock]').forEach(el=>el.onclick=()=>run(()=>stockForm(el.dataset.stock,el.dataset.stockMode)));
   document.querySelectorAll('[data-reconcile]').forEach(el=>el.onclick=()=>reconciliationForm(el));
   document.querySelectorAll('[data-trace]').forEach(el=>el.onclick=async()=>{const events=await api('/control-tower/traces/'+encodeURIComponent(el.dataset.trace));document.querySelectorAll('[data-trace]').forEach(x=>x.classList.toggle('active',x===el));const detail=$('.trace-detail');if(!detail)return;const sourceNames={'procurement-service':'采购服务','workflow-service':'流程引擎','warehouse-service':'仓储服务','inventory-service':'库存服务','finance-service':'财务服务'};detail.innerHTML=`<div class="panel-head"><div><h2>${escapeHtml(events[0]?.orderNumber||'端到端事件时间线')}</h2><small class="mono">${escapeHtml(el.dataset.trace)}</small></div><span class="status">${events.length} 个节点</span></div><div class="event-timeline">${events.map((e,i)=>`<article><div class="event-node"><i>${String(i+1).padStart(2,'0')}</i></div><div class="event-body"><div><strong>${escapeHtml(e.summary)}</strong><span>${escapeHtml(sourceNames[e.source]||e.source)}</span></div><p>${escapeHtml(e.eventType)} · ${escapeHtml(e.actor||'system')}</p><small>${escapeHtml(String(e.occurredAt||'').replace('T',' '))}</small></div></article>`).join('')}</div>`;});

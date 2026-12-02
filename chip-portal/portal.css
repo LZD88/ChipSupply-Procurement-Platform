@@ -185,6 +185,9 @@ td .model{font-size:var(--text-small);line-height:1.6;color:var(--text-secondary
 .decision-metrics span,.control-metrics span,.alert-stats span{font-size:var(--text-small);color:var(--text-secondary);line-height:1.65}
 .risk-part span{font-size:var(--text-small);line-height:1.65;color:var(--text-secondary)}
 .replenishment-reason{min-width:240px}
+.replenishment-actions{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.replenishment-timeline{max-height:42vh;overflow:auto}
+.replenishment-gap{color:#ad573e;font-weight:600}
 .replenishment-supplier{display:flex;align-items:baseline;gap:8px;width:fit-content;max-width:100%;margin-top:9px;padding:5px 9px;border:1px solid #d2e2d7;border-radius:6px;background:#edf5ef;line-height:1.5}
 .replenishment-supplier>span{flex-shrink:0;font-size:var(--text-caption);color:#526b63}
 .replenishment-supplier>strong{min-width:0;font-size:var(--text-base);font-weight:650;color:#214c3b;overflow-wrap:anywhere}

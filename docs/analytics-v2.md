@@ -3,6 +3,7 @@
 新增只读接口：
 
 - `/api/v2/intelligence/replenishment`
+- `/api/v2/intelligence/replenishment/{partId}`
 - `/api/v2/intelligence/supplier-risks`
 - `/api/v2/intelligence/order-anomalies`
 - `/api/v2/control-tower/reconciliation`
@@ -11,7 +12,14 @@
 
 响应包含 `items,total,page,size,summary,generatedAt,calculationVersion`，汇总是筛选后的完整集合，不是当前页合计。SQL 在数据库内完成事实聚合、全局评分排序，再分页；应用每次只读取汇总与当前页，不按条目循环查 SQL。金额和容差保持原业务语义，稳定排序以主键兜底。
 
-补货使用近 180 天 `status=4` 且订单下单时间在窗口内的采购明细数量，属于需求代理，不是实际仓库出库消耗。无历史时沿用 `max(1,安全库存/30)` 默认需求，每行 `demandBasis` 和顶层 `sourceWindow` 说明来源，不宣称预测准确率。供应商及异常分析沿用既有五维权重和信号；多条物流使用最新 ID 的确定性记录。三单匹配金额容差仍为 1.00 元。
+补货 v2 使用 `replenishment-net-v1`。ERP「智能补货」列表和助手的物料详情使用同一个计算。详情返回 404 表示没有该物料的可用库存记录。旧 `/api/intelligence/replenishment` 保留采购量估算口径。
+
+- **耗用来源**。近 180 个完整自然日中，若有效出库分布在至少 3 天且最早记录距基准日至少 30 天，以首条有效出库至基准日前的出库量除以覆盖天数。此前没有留存的数据不作为零耗用。记录不足时回退近 180 天已入库订单采购量代理；无采购历史时使用 `max(1,安全库存/30)`。详情的 `demandSource`、`demandBasis` 和 `observedOutboundDays` 说明来源与样本。基准日尚未结束，当日出库已反映在当前库存。
+- **在途来源**。只计算已审核或采购中订单的有效明细，在预计交货日计入余额。逾期、无预计日期单独标记为待核实，预测期后的数量单列。待审核、取消及已入库的订单不计入在途。订单流转入库时，库存和已入库状态同一事务更新，快照中不会重复计算。仅补录收货单据不变更库存。
+- **日期和数量**。按标准交期加 30 天投影，最多 365 天，基准日只计可能当日到货的在途量，从次日开始扣预计耗用。逐日余额低于安全库存或零时记录首次日期。以标准交期起预测期内最大的安全库存净缺口向上按 MOQ 取整，常规交期前的缺口单列，方便核对在途或加急。超出 365 天的交期无法在预测期内形成常规采购到货。预测依赖预计交货日和平均耗用。
+- **接口字段**。列表仍按全局风险评分、预计缺货时间、物料 ID 排序和分页，保留原补货字段。新增基准日、`horizonDays`、首次缺货和低于安全库存的日期、有效/逾期/无日期/预测期后在途数量。只有详情返回 `timeline`，每行记录日期、预计到货、预计耗用和日末余额。详情的日期和来源与列表使用同一规则。
+
+供应商及异常分析沿用既有五维权重和信号。多条物流使用最新 ID 的确定性记录，三单匹配金额容差仍为 1.00 元。
 
 旧 `/api/intelligence/*` 和 `/api/control-tower/reconciliation` 保留小集合完整兼容，默认最多 1000 条（`CHIP_ANALYTICS_LEGACY_MAX_ITEMS` 限 1–10000），不静默截断；超限返回 409 `LEGACY_ANALYTICS_LIMIT` 和 v2 successor/Link/Deprecation。兼容响应附 migration 信息。摘要和结果各查询一次，不再按页反复重聚合。portal 已迁移到 v2。完整行为和迁移见 [问题处理与恢复](procurement-recovery.md)。
 
@@ -25,7 +33,7 @@
 
 本次结果证明应用侧返回行和查询次数有界，未证明扫描成本不随历史增长。执行计划显示仍需数据库聚合历史；新增 `purchase_order(deleted,status,order_time,id)` 支持完成状态和时间窗口过滤，既有主外键及明细索引保留。多个候选覆盖索引在本机对照中没有稳定收益，因此不纳入迁移；不宣称每类查询都加速。实际结果与性能限制以报告为准。
 
-已有库由 `AnalyticsIndexMigration` 检查 information_schema 后增量建索引，可重复执行。大库建索引会消耗 I/O，应安排维护窗口；本地当前数据规模已验证。回滚代码时可保留索引，确需撤销只执行 `DROP INDEX ix_analytics_order_window ON purchase_order`，不删除业务数据。
+已有库由 `AnalyticsIndexMigration` 检查 information_schema 后增量建索引，可重复执行。补货新增索引 `business_event(event_type,aggregate_type,aggregate_id,status,occurred_at)`，按物料和时间窗口读取出库事件。回滚代码时可保留索引。前述基准报告记录旧分析口径，净补货的测试覆盖按时与晚到、入库切换、无效记录、旧接口及访问权限。
 
 单订单对账复核在订单和明细聚合两处都限定 orderId；单订单异常核验在物流、明细聚合源和订单源均限定同一个 orderId，使用显式 SQL 标记，不依赖替换外层 WHERE 文本。批量接口保留完整集合语义。隔离对照命令为 `scripts/run_mysql_tests.py --benchmark -Dtest=RecoveryQueryBenchmarkMysqlTest`，报告 [recovery-query-benchmark.json](recovery-query-benchmark.json) 保留固定目标与 1 万/10 万无关历史的前后执行计划、扫描量及耗时；不以返回一行等同扫描有界，也不预设优化器未自动下推。本改动使用既有 order_id 索引，未新增索引迁移。
 
