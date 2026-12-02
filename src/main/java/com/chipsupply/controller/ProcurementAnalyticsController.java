@@ -9,6 +9,10 @@ import java.util.Map;
 @RestController @RequestMapping("/api/v2") @RequiredArgsConstructor
 public class ProcurementAnalyticsController {
     private final ProcurementAnalyticsService analytics;
+    @GetMapping("/intelligence/replenishment/{partId}")
+    public Result<Map<String,Object>> replenishmentPart(@PathVariable Long partId) {
+        return Result.success(analytics.replenishmentPart(partId));
+    }
     @GetMapping("/intelligence/{kind}")
     public Result<Map<String,Object>> intelligence(@PathVariable String kind,@RequestParam(defaultValue="1") int page,
             @RequestParam(defaultValue="20") int size,@RequestParam(required=false) String q,@RequestParam(required=false) String level) {

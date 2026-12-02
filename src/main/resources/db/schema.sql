@@ -265,6 +265,7 @@ CREATE TABLE IF NOT EXISTS `business_event` (
   KEY `idx_event_trace` (`trace_id`, `occurred_at`),
   KEY `idx_event_order` (`order_id`, `occurred_at`),
   KEY `idx_event_type` (`event_type`),
+  KEY `ix_analytics_outbound_history` (`event_type`, `aggregate_type`, `aggregate_id`, `status`, `occurred_at`),
   CONSTRAINT `fk_event_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='领域业务事件流';
 

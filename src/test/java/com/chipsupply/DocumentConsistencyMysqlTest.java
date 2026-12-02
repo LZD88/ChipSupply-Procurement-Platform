@@ -165,7 +165,7 @@ class DocumentConsistencyMysqlTest {
         initializer.run(new org.springframework.boot.DefaultApplicationArguments(new String[0]));
         assertEquals(0,count("goods_receipt"));assertEquals(0,count("supplier_invoice"));assertEquals(0,count("business_event"));assertEquals(0,count("inventory"));
     }
-    @Test void analyticsAreEquivalentPaginatedAndSummariesDoNotChange() {
+    @Test void netAnalyticsPaginateAndLegacyForecastRemainsCompatible() {
         jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,5,10),(2,1000,10)");
         jdbc.update("UPDATE purchase_order SET status=4,expected_delivery_date=CURDATE(),actual_delivery_date=CURDATE() WHERE id=1");
         jdbc.update("UPDATE purchase_order SET order_time=DATE_SUB(NOW(),INTERVAL 5 DAY) WHERE id=2");
@@ -174,7 +174,8 @@ class DocumentConsistencyMysqlTest {
         Map<String,Object> first=analytics.page("replenishment",1,1,null,null);
         Map<String,Object> second=analytics.page("replenishment",2,1,null,null);
         assertEquals(first.get("summary"),second.get("summary"));assertEquals(2L,((Number)first.get("total")).longValue());
-        Map<String,Object> actual=((List<Map<String,Object>>)first.get("items")).get(0);
+        assertEquals("replenishment-net-v1",first.get("calculationVersion"));
+        Map<String,Object> actual=firstItem(analytics.legacy("replenishment"));
         Map<String,Object> expected=replenishment.stream().filter(r->r.get("partId").equals(actual.get("partId"))).findFirst().orElseThrow();
         for(String field:List.of("dailyDemand","coverageDays","recommendedQuantity","riskScore","reorderPoint","estimatedAmount"))
             assertEquals(0,new BigDecimal(expected.get(field).toString()).compareTo(new BigDecimal(actual.get(field).toString())),field);
@@ -186,6 +187,92 @@ class DocumentConsistencyMysqlTest {
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->analytics.page("replenishment",1,101,null,null));
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->analytics.page("replenishment",1,20,null,"MATCHED"));
         assertEquals(1L,((Number)analytics.page("replenishment",1,20,"Part one",null).get("total")).longValue());
+    }
+
+    @Test void datedInboundNetsAgainstRealConsumptionAndMovesToStockWhenReceived() {
+        var day = java.time.LocalDate.of(2026,12,2);
+        var fixed = new ProcurementAnalyticsService(jdbc,java.time.Clock.fixed(
+                day.atTime(12,0).toInstant(java.time.ZoneOffset.UTC),java.time.ZoneOffset.UTC));
+        jdbc.update("UPDATE part SET lead_time_days=2,stock_warning_value=5,min_order_quantity=10 WHERE id=1");
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,30,5)");
+        jdbc.update("UPDATE purchase_order SET status=3,total_amount=600,expected_delivery_date=?,order_time=? WHERE id=1",
+                day.plusDays(2),day.minusDays(5).atStartOfDay());
+        jdbc.update("UPDATE order_detail SET quantity=300 WHERE order_id=1");
+        jdbc.update("UPDATE purchase_order SET expected_delivery_date=?,order_time=? WHERE id=2",day,day.minusDays(5).atStartOfDay());
+        for (int daysAgo:List.of(30,20,10)) {
+            addOutbound(day.minusDays(daysAgo), "valid-"+daysAgo, "{\"quantity\":100}");
+        }
+        addOutbound(day.minusDays(12),"malformed","invalid");
+        addOutbound(day.minusDays(12),"string","{\"quantity\":\"999\"}");
+        addOutbound(day,"partial-day","{\"quantity\":999}");
+        addOrder(3,2,day.minusDays(1),20,day);
+        addOrder(4,3,null,30,day);
+        addOrder(5,5,day.plusDays(1),40,day);
+        addOrder(6,2,day.plusDays(90),50,day);
+
+        Map<String,Object> onTime=fixed.replenishmentPart(1L);
+        assertEquals("OUTBOUND",onTime.get("demandSource"));
+        assertQuantity(10,onTime,"dailyDemand");
+        assertQuantity(300,onTime,"inTransitQuantity");
+        assertQuantity(50,onTime,"uncertainInboundQuantity");
+        assertQuantity(50,onTime,"laterInboundQuantity");
+        assertQuantity(0,onTime,"recommendedQuantity");
+        assertNull(onTime.get("firstShortageDate"));
+        assertQuantity(300,dayRow(onTime,2),"inboundQuantity");
+        assertQuantity(310,dayRow(onTime,2),"projectedQuantity");
+        Map<String,Object> listed=firstItem(fixed.page("replenishment",1,1,"P-1",null));
+        assertFalse(listed.containsKey("timeline"));
+        for (String key:listed.keySet()) {
+            if (listed.get(key) instanceof Number number) {
+                assertEquals(0,new BigDecimal(number.toString()).compareTo(new BigDecimal(onTime.get(key).toString())),key);
+            } else {
+                assertEquals(listed.get(key),onTime.get(key),key);
+            }
+        }
+
+        jdbc.update("UPDATE purchase_order SET expected_delivery_date=? WHERE id=1",day.plusDays(15));
+        Map<String,Object> late=fixed.replenishmentPart(1L);
+        assertQuantity(300,late,"inTransitQuantity");
+        assertQuantity(120,late,"recommendedQuantity");
+        assertEquals(day.plusDays(4),late.get("firstShortageDate"));
+        assertQuantity(-10,dayRow(late,4),"projectedQuantity");
+        assertQuantity(300,dayRow(late,15),"inboundQuantity");
+
+        orders.updateOrderStatus(1L,4);
+        Map<String,Object> stored=fixed.replenishmentPart(1L);
+        assertQuantity(330,stored,"currentQuantity");
+        assertQuantity(0,stored,"inTransitQuantity");
+        assertQuantity(0,stored,"recommendedQuantity");
+        assertNull(stored.get("firstShortageDate"));
+        assertQuantity(330,dayRow(stored,0),"projectedQuantity");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->fixed.replenishmentPart(2L));
+    }
+
+    private void addOrder(long id,int status,java.time.LocalDate expected,int quantity,java.time.LocalDate day) {
+        jdbc.update("INSERT INTO purchase_order(id,order_number,total_amount,status,expected_delivery_date,order_time) VALUES(?,?,?, ?,?,?)",
+                id,"PO-"+id,quantity*2,status,expected,day.minusDays(1).atStartOfDay());
+        jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) VALUES(?,1,?,2.00)",id,quantity);
+    }
+
+    private void addOutbound(java.time.LocalDate date,String id,String payload) {
+        jdbc.update("""
+                INSERT INTO business_event(event_id,trace_id,event_type,aggregate_type,aggregate_id,source,summary,payload_json,occurred_at)
+                VALUES(?,?,'INVENTORY_OUTBOUND','PART','1','inventory-service','fixture',?,?)
+                """,id,"trace-"+id,payload,date.atTime(10,0));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> firstItem(Map<String,Object> report) {
+        return ((List<Map<String,Object>>)report.get("items")).get(0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> dayRow(Map<String,Object> report,int day) {
+        return ((List<Map<String,Object>>)report.get("timeline")).get(day);
+    }
+
+    private static void assertQuantity(long expected,Map<String,Object> result,String name) {
+        assertEquals(0,BigDecimal.valueOf(expected).compareTo(new BigDecimal(result.get(name).toString())),name);
     }
     @Test void reconciliationPageUsesGlobalSummaryAndOrderOnlyRecheck() {
         reconciliation.saveReceipt(1L,10,new BigDecimal("20.00"),"Receiver","A");

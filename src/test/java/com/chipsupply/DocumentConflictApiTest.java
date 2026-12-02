@@ -58,8 +58,14 @@ class DocumentConflictApiTest {
     }
     @Test void analyticsRetainsAuthenticatedReadBoundary() throws Exception {
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v2/intelligence/replenishment")).andExpect(status().isUnauthorized());
+        var detail=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v2/intelligence/replenishment/42");
+        mvc.perform(detail).andExpect(status().isUnauthorized());
         login("AGENT");when(analytics.page("replenishment",1,20,null,null)).thenReturn(java.util.Map.of("items",java.util.List.of(),"total",0));
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v2/intelligence/replenishment").header("Authorization","Bearer test-session")).andExpect(status().isOk());
+        when(analytics.replenishmentPart(42L)).thenReturn(java.util.Map.of("partId",42,"calculationVersion","replenishment-net-v1"));
+        mvc.perform(detail.header("Authorization","Bearer test-session")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.partId").value(42))
+                .andExpect(jsonPath("$.data.calculationVersion").value("replenishment-net-v1"));
     }
     @Test void recoveryMutationsKeepExplicitHumanRoles() throws Exception {
         login("AGENT");
