@@ -34,7 +34,7 @@ public class SecurityConfig {
         http.csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/", "/index.html", "/portal.js", "/recovery.js", "/portal.css", "/chip.svg",
+                        .requestMatchers("/", "/index.html", "/portal.js", "/recovery.js", "/receipt-batches.js", "/portal.css", "/chip.svg",
                                 "/quotes/**", "/favicon.ico", "/swagger-ui/**", "/v3/api-docs/**",
                                 "/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
@@ -44,6 +44,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/control-tower/issues/**", "/api/control-tower/issues").hasAnyRole("ADMIN", "PURCHASE", "WAREHOUSE", "AUDITOR")
                         .requestMatchers(HttpMethod.PUT, "/api/control-tower/issues/**").hasAnyRole("ADMIN", "PURCHASE", "WAREHOUSE")
                         .requestMatchers(HttpMethod.POST, "/api/control-tower/issues/**").hasAnyRole("ADMIN", "PURCHASE", "WAREHOUSE")
+                        .requestMatchers(HttpMethod.GET, "/api/control-tower/reconciliation/*/receipt-batches")
+                            .hasAnyRole("ADMIN", "PURCHASE", "WAREHOUSE", "AUDITOR")
+                        .requestMatchers(HttpMethod.POST, "/api/control-tower/reconciliation/*/receipt-batches")
+                            .hasAnyRole("ADMIN", "WAREHOUSE")
                         .requestMatchers(HttpMethod.POST, "/api/control-tower/reconciliation/**").hasAnyRole("ADMIN", "PURCHASE", "WAREHOUSE")
                         .requestMatchers(HttpMethod.GET, "/api/orders/idempotency/**").hasAnyRole("ADMIN", "PURCHASE", "AGENT")
                         .requestMatchers(HttpMethod.POST, "/api/orders/create").hasAnyRole("ADMIN", "PURCHASE", "AGENT")

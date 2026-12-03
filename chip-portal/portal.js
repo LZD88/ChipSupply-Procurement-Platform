@@ -1,4 +1,5 @@
 import {recoveryUI} from './recovery.js';
+import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
 'use strict';
 const $ = s => document.querySelector(s);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -33,9 +34,15 @@ async function api(path, options={}) {
   if(response.status===401){localStorage.removeItem(tokenKey);showLogin();throw new Error('登录已失效，请重新登录');}
   const result = await response.json().catch(()=>({}));
   if (!response.ok) {const failure=new Error(result.message || '服务暂不可用（HTTP '+response.status+'）');failure.status=response.status;failure.reason=result.data?.reason;throw failure;}
-  if (result.code !== 200) throw new Error(result.message || result.msg || '业务操作未完成');
+  if (result.code !== 200) {
+    const failure = new Error(result.message || result.msg || '业务操作未完成');
+    failure.status = response.status;
+    failure.code = result.code;
+    throw failure;
+  }
   return result.data;
 }
+const receiptRequests = receiptBatchSubmission(api);
 async function allPages(path) {
   const list=[]; let page=1;
   for (;;) { const result=await api(path+(path.includes('?')?'&':'?')+'current='+page+'&size=100'); list.push(...result.records); if(page>=result.pages || !result.records.length) break; page++; }
@@ -181,12 +188,25 @@ async function orderAlerts() {
   return `${controls}<div class="alert-header"><div><span class="decision-kicker">ORDER CONTROL TOWER · 实时规则巡检</span><h2>订单异常预警中心</h2><p>系统主动寻找需要人介入的订单，只展示结论、影响与下一步动作；完整信号保留在详情中。</p></div><div class="alert-stats"><article class="critical"><strong>${num(s.highCount)}</strong><span>高优先级</span></article><article><strong>${num(s.mediumCount)}</strong><span>待跟进</span></article><article><strong>${num(s.activeOrderCount)}</strong><span>执行中订单</span></article></div></div>
   <div class="alert-list section-gap">${data.items.map(x=>`<article class="alert-card ${x.severity.toLowerCase()}"><div class="alert-stripe"></div><div class="alert-icon">${x.severity==='HIGH'?'!':'·'}</div><div class="alert-main"><div class="alert-title">${riskTag(x.severity)}<strong>${escapeHtml(x.title)}</strong><span class="mono">${escapeHtml(x.orderNumber)}</span></div><p>${escapeHtml(x.description)}</p><div class="alert-context"><span>物料 <b>${escapeHtml(x.partName)}</b></span><span>金额 <b>${money(x.totalAmount)}</b></span><span>预计交付 <b>${escapeHtml(x.expectedDeliveryDate||'未设置')}</b></span>${x.signalCount>1?`<span>关联信号 <b>${x.signalCount} 条</b></span>`:''}</div><div class="alert-action"><span>建议动作</span><p>${escapeHtml(x.suggestedAction)}</p></div></div><div><button class="secondary" data-order="${x.orderId}">查看订单 →</button>${recovery.issueButton('order-anomalies',x.orderId)}</div></article>`).join('')||'<section class="panel"><div class="healthy-state"><span>✓</span><h3>当前没有订单异常</h3><p>所有执行中订单均在预期流程与交付窗口内。</p></div></section>'}</div>${analyticsPagination(data)}${await recovery.issuePanel('order-anomalies')}`;
 }
+function reconciliationDocumentActions(item) {
+  const status = Number(item.orderStatus);
+  const canRead = hasRole('admin','purchase','warehouse','auditor');
+  const canReceive = status === 3 && hasRole('admin','warehouse');
+  const orderId = escapeHtml(item.orderId);
+  const receipts = [3, 4].includes(status) && canRead
+    ? `<button class="text-button" data-receipt-batches="${orderId}">${canReceive ? '分批收货' : '查看收货记录'} →</button>` : '';
+  if (item.matchStatus !== 'WAITING' || !item.receiptId || item.invoiceId || !hasRole('admin','purchase','warehouse')) {
+    return receipts;
+  }
+  return receipts + `<button class="text-button" data-reconcile="${orderId}" data-order-quantity="${escapeHtml(item.orderQuantity)}" data-order-amount="${escapeHtml(item.orderAmount)}">录入发票 →</button>`;
+}
+
 async function reconciliation() {
   const data=await api('/v2/control-tower/reconciliation?'+params({page:state.page,size:20,q:state.search}));const s=data.summary;
   const controls=analyticsControls(data);
   return `${controls}<div class="control-hero reconcile-hero"><div><span class="decision-kicker">THREE-WAY MATCH · 采购财务协同</span><h2>采购、收货、发票，三份单据一个答案。</h2><p>系统以采购订单为基准，核验实收数量、收货金额、开票数量和发票金额。金额容差为 ${money(s.amountTolerance)}，存在差异时自动冻结付款建议。</p></div><div class="control-metrics"><article><strong>${s.matchRate}%</strong><span>自动匹配率</span></article><article><strong>${num(s.discrepancyCount)}</strong><span>差异单据</span></article><article><strong>${num(s.waitingCount)}</strong><span>待补单据</span></article><article><strong>${money(s.exceptionAmount)}</strong><span>差异金额</span></article></div></div>
   <div class="reconcile-flow"><span><i>01</i>采购订单<small>PO · 数量 / 金额</small></span><b>→</b><span><i>02</i>收货单<small>GR · 实收 / 验收</small></span><b>→</b><span><i>03</i>供应商发票<small>INV · 开票 / 税率</small></span><b>→</b><span class="result"><i>04</i>付款判断<small>匹配后进入审批</small></span></div>
-  <section class="panel section-gap"><div class="panel-head"><div><h2>三单匹配队列</h2><small>优先展示差异与待补单据 · 支持收货、发票补录后实时重算</small></div><span class="pill">金额容差 ${money(s.amountTolerance)}</span></div>${table(['匹配状态 / 采购单','采购订单','收货单','供应商发票','差异说明','下一步'],data.items.map(x=>`<tr><td>${matchTag(x.matchStatus)}<strong class="reconcile-order">${escapeHtml(x.orderNumber)}</strong><span class="model">${escapeHtml(x.supplierName||'未关联供应商')}</span></td><td><strong>${num(x.orderQuantity)} 片</strong><span class="model">${money(x.orderAmount)}</span></td><td>${x.receiptId?`<strong>${num(x.receivedQuantity)} 片</strong><span class="model">${escapeHtml(x.receiptNumber)} · ${money(x.receivedAmount)}</span>`:'<span class="document-missing">尚未收货</span>'}</td><td>${x.invoiceId?`<strong>${num(x.invoiceQuantity)} 片</strong><span class="model">${escapeHtml(x.invoiceNumber)} · ${money(x.invoiceAmount)}</span>`:'<span class="document-missing">尚未开票</span>'}</td><td class="reason-cell">${x.differences.length?x.differences.map(d=>`<span class="difference-line">${escapeHtml(d)}</span>`).join(''):'<span class="matched-copy">数量与金额一致</span>'}${Number(x.amountDifference)!==0?`<span class="model">发票差额 ${money(x.amountDifference)}</span>`:''}</td><td><p class="next-action">${escapeHtml(x.nextAction)}</p>${recovery.issueButton('reconciliation',x.orderId)}${x.matchStatus==='WAITING'&&hasRole('admin','purchase','warehouse')?`<button class="text-button" data-reconcile="${x.orderId}" data-reconcile-mode="${x.receiptId?'invoice':'receipt'}" data-order-quantity="${x.orderQuantity}" data-order-amount="${x.orderAmount}">${x.receiptId?'录入发票':'确认收货'} →</button>`:''}</td></tr>`))}</section>${analyticsPagination(data)}${await recovery.issuePanel('reconciliation')}`;
+  <section class="panel section-gap"><div class="panel-head"><div><h2>三单匹配队列</h2><small>优先展示差异与待补单据 · 支持收货、发票补录后实时重算</small></div><span class="pill">金额容差 ${money(s.amountTolerance)}</span></div>${table(['匹配状态 / 采购单','采购订单','收货单','供应商发票','差异说明','下一步'],data.items.map(x=>`<tr><td>${matchTag(x.matchStatus)}<strong class="reconcile-order">${escapeHtml(x.orderNumber)}</strong><span class="model">${escapeHtml(x.supplierName||'未关联供应商')}</span></td><td><strong>${num(x.orderQuantity)} 片</strong><span class="model">${money(x.orderAmount)}</span></td><td>${x.receiptId?`<strong>${num(x.receivedQuantity)} 片</strong><span class="model">${escapeHtml(x.receiptNumber)} · ${money(x.receivedAmount)}</span>`:'<span class="document-missing">尚未收货</span>'}</td><td>${x.invoiceId?`<strong>${num(x.invoiceQuantity)} 片</strong><span class="model">${escapeHtml(x.invoiceNumber)} · ${money(x.invoiceAmount)}</span>`:'<span class="document-missing">尚未开票</span>'}</td><td class="reason-cell">${x.differences.length?x.differences.map(d=>`<span class="difference-line">${escapeHtml(d)}</span>`).join(''):'<span class="matched-copy">数量与金额一致</span>'}${Number(x.amountDifference)!==0?`<span class="model">发票差额 ${money(x.amountDifference)}</span>`:''}</td><td><p class="next-action">${escapeHtml(x.nextAction)}</p>${recovery.issueButton('reconciliation',x.orderId)}${reconciliationDocumentActions(x)}</td></tr>`))}</section>${analyticsPagination(data)}${await recovery.issuePanel('reconciliation')}`;
 }
 async function eventTraces() {
   const data=await api('/control-tower/traces');const s=data.summary;const selected=data.traces[0];
@@ -244,10 +264,116 @@ async function partDetails(id) {
 }
 async function orderDetails(id) {
   const o=await api('/orders/get/'+id);
-  const transitions=hasRole('admin','purchase')?await api('/orders/'+id+'/allowed-transitions'):[];
+  const transitionOptions=hasRole('admin','purchase')?await api('/orders/'+id+'/allowed-transitions'):[];
+  const showProgress = [3, 4].includes(Number(o.status)) && hasRole('admin','purchase','warehouse','auditor');
+  const progress = Number(o.status) === 3 && transitionOptions.some(option => Number(option.code) === 4)
+    ? await api(receiptBatchPath(id)).catch(() => null) : null;
+  const transitions = transitionOptions.filter(option => Number(option.code) !== 4 || progress?.legacyReceipt);
+  const receiptAction = showProgress
+    ? `<div class="form-actions"><button class="${Number(o.status) === 3 && hasRole('admin','warehouse') ? 'primary' : 'secondary'}" id="open-receipt-batches" type="button">${Number(o.status) === 3 && hasRole('admin','warehouse') ? '登记分批收货' : '查看收货记录'} →</button></div>`
+    : '';
   const statusForm=transitions.length?`<form id="status-form"><div class="form-grid"><label>流转至下一状态<select name="status">${transitions.map(s=>`<option value="${s.code}">${escapeHtml(s.description)}</option>`).join('')}</select></label></div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">流转到“已入库”时，订单明细会在同一事务中自动增加库存。</small><button class="primary" type="submit">确认流转</button></div></form>`:'<p class="notice section-gap">当前状态没有可执行的下一步，或你的角色只有查看权限。</p>';
-  modal('采购单 '+o.orderNumber,`<div class="form-actions">${pill(o.status)}<strong>${money(o.totalAmount)}</strong></div>${table(['物料','数量','单价','小计'],(o.orderDetail||[]).map(d=>`<tr><td>${partLabel(d.partDetail)}</td><td>${num(d.quantity)} 片</td><td>${money(d.unitPrice)}</td><td>${money(d.subtotal)}</td></tr>`))}<dl class="spec-list"><div><dt>预计交货</dt><dd>${escapeHtml(o.expectedDeliveryDate||'未设置')}</dd></div><div><dt>备注</dt><dd>${escapeHtml(o.remark||'无')}</dd></div></dl>${statusForm}`);
+  modal('采购单 '+o.orderNumber,`<div class="form-actions">${pill(o.status)}<strong>${money(o.totalAmount)}</strong></div>${table(['物料','数量','单价','小计'],(o.orderDetail||[]).map(d=>`<tr><td>${partLabel(d.partDetail)}</td><td>${num(d.quantity)} 片</td><td>${money(d.unitPrice)}</td><td>${money(d.subtotal)}</td></tr>`))}<dl class="spec-list"><div><dt>预计交货</dt><dd>${escapeHtml(o.expectedDeliveryDate||'未设置')}</dd></div><div><dt>备注</dt><dd>${escapeHtml(o.remark||'无')}</dd></div></dl>${receiptAction}${transitions.length || !receiptAction ? statusForm : ''}`);
   if($('#status-form'))formTask($('#status-form'),f=>api('/orders/update-status/'+id+'?status='+f.get('status'),{method:'PATCH'}));
+  if ($('#open-receipt-batches')) $('#open-receipt-batches').onclick = () => run(() => openReceiptBatches(id));
+}
+
+const rejectedReceipt = error => (error.status === 200 && error.code === 400) || (
+  error.status === 409 && ['RECEIPT_ORDER_STATE','RECEIPT_LEGACY_EXISTS','RECEIPT_QUANTITY_CONFLICT'].includes(error.reason)
+);
+
+async function openReceiptBatches(orderId, notice = '', shouldShow = () => true) {
+  const user = state.user;
+  const token = localStorage.getItem(tokenKey);
+  const active = () => state.user?.id === user?.id && localStorage.getItem(tokenKey) === token;
+  if (!user || !token) return;
+  const detail = await api(receiptBatchPath(orderId));
+  if (!active() || !shouldShow()) return;
+  showReceiptBatches(orderId, detail, notice, active, user);
+}
+
+function showReceiptBatches(orderId, detail, notice, active, user) {
+  const {lines, batches} = detail;
+  const pending = receiptRequests.pending(user.id, orderId);
+  const canWrite = hasRole('admin','warehouse') && (pending || (
+    Number(detail.orderStatus) === 3 && !detail.legacyReceipt && lines.some(line => line.remainingQuantity > 0)
+  ));
+  const editable = canWrite && !pending;
+  const quantities = new Map((pending?.lines || []).map(line => [line.orderDetailId, line.quantity]));
+  const rows = lines.map(line => {
+    const name = escapeHtml(line.partName || '物料 ' + line.partId);
+    const field = line.remainingQuantity > 0
+      ? `<input type="number" aria-label="${name}本次收货数量" name="received-${escapeHtml(line.orderDetailId)}" min="0" max="${escapeHtml(line.remainingQuantity)}" step="1" inputmode="numeric" placeholder="0">`
+      : '—';
+    const quantity = editable ? field : pending ? num(quantities.get(line.orderDetailId)) : '';
+    return `<tr><td><strong>${name}</strong></td><td>${num(line.orderedQuantity)}</td><td>${num(line.receivedQuantity)}</td><td>${num(line.remainingQuantity)}</td>${canWrite ? '<td>' + quantity + '</td>' : ''}</tr>`;
+  });
+  const summary = table(['物料','采购数量','已收数量','待收数量',...(canWrite ? ['本次收货'] : [])], rows);
+  const history = batches.length ? table(['批次编号','收货时间','数量','收货人 / 库位'], batches.map(batch =>
+    `<tr><td>${escapeHtml(batch.receiptNumber)}</td><td>${escapeHtml(String(batch.receivedAt || '').replace('T',' '))}</td><td>${num(batch.quantity)} 片 <span class="model">${money(batch.amount)}</span></td><td>${escapeHtml(batch.receiver)}<span class="model">${escapeHtml(batch.location)}</span></td></tr>`
+  )) : '<p class="muted">这张采购单暂无分批收货记录。</p>';
+  const instruction = pending
+    ? `<p class="notice">上次收货结果尚未确认。继续确认会使用批次 ${escapeHtml(pending.receiptNumber)} 及原收货明细。</p>`
+    : detail.legacyReceipt
+      ? '<p class="notice">此单使用旧版整单收货。可返回采购单详情查看可用的入库操作。</p>'
+      : editable ? '<p class="notice">填写本次实际到货数量。每批确认后立即增加库存，全部收齐后订单变为已入库。</p>' : '';
+  const fields = canWrite ? `<div class="form-grid section-gap"><label>收货人<input name="receiver" required maxlength="100" value="${escapeHtml(pending?.receiver || user.realName || user.username || '')}" ${pending ? 'disabled' : ''}></label><label>仓储位置<input name="location" required maxlength="100" value="${escapeHtml(pending?.location || '')}" ${pending ? 'disabled' : ''}></label></div>` : '';
+  const controls = canWrite ? `<div class="form-actions"><button type="submit" class="primary">${pending ? '继续确认原批次' : '确认本批收货'}</button></div>` : '';
+  modal('分批收货 · 采购单 ' + orderId,`
+    ${notice ? `<p class="notice receipt-notice" role="status">${escapeHtml(notice)}</p>` : ''}
+    ${instruction}<form id="receipt-batch-form" class="receipt-batch-form section-gap">
+      ${summary}${fields}<p class="form-error" role="alert"></p>${controls}
+    </form>
+    <section class="section-gap" aria-label="已入账批次"><h3>已入账批次</h3>${history}</section>
+    <div class="form-actions"><button id="receipt-back" type="button" class="secondary">返回采购单</button></div>
+  `);
+  $('#receipt-back').onclick = () => run(() => orderDetails(orderId));
+  if (!canWrite) return;
+  const form = $('#receipt-batch-form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type=submit]');
+    const message = form.querySelector('.form-error');
+    const current = () => active() && form.isConnected && $('#modal').open;
+    if (button.disabled || !current()) return;
+    message.textContent = '';
+    button.disabled = true;
+    let result;
+    try {
+      const draft = pending ? undefined : receiptDraft(lines, new FormData(form));
+      result = await receiptRequests.submit(user.id, orderId, draft);
+    } catch (error) {
+      if (rejectedReceipt(error)) {
+        receiptRequests.clearRejected(user.id, orderId);
+        if (current() && pending) {
+          try {
+            await openReceiptBatches(orderId, error.message, current);
+          } catch {
+            if (current()) message.textContent = error.message + ' 请重新打开收货记录。';
+          }
+          return;
+        }
+      }
+      if (current() && receiptRequests.pending(user.id, orderId)) {
+        showReceiptBatches(orderId, detail, '本批尚未确认，请核对原申请后重试。' + error.message, active, user);
+      } else if (current()) {
+        message.textContent = error.message;
+      }
+      return;
+    } finally {
+      if (!result) button.disabled = false;
+    }
+    if (!current()) return;
+    const confirmed = '收货批次 ' + result.receiptNumber + ' 已入账。';
+    const status = Number(result.orderStatus) === 4
+      ? ' 全部物料已收齐。' : ' 待收 ' + num(result.remainingQuantity) + ' 片。';
+    try {
+      await openReceiptBatches(orderId, confirmed + status, current);
+      await render();
+    } catch {
+      if (current()) message.textContent = confirmed + ' 刷新收货记录可查看最新结果。';
+    }
+  };
 }
 async function stockForm(id, mode) {
   const p=await api('/parts/get/'+id);const inbound=mode==='inbound';
@@ -255,11 +381,24 @@ async function stockForm(id, mode) {
   formTask($('#stock-form'),f=>api('/inventory/'+mode+'?'+params({partId:id,quantity:f.get('quantity'),warehouseLocation:f.get('warehouseLocation')}),{method:'POST'}));
 }
 function reconciliationForm(button) {
-  const id=button.dataset.reconcile;const mode=button.dataset.reconcileMode;const receipt=mode==='receipt';
-  const quantity=button.dataset.orderQuantity;const amount=button.dataset.orderAmount;
-  modal(receipt?'确认采购收货':'录入供应商发票',`<p class="notice">${receipt?'此处补录收货单据并重新核验，不会增加或调整库存。实际入库请到订单详情流转至“已入库”；已入库数量和金额不可在此修改。':'录入发票后，系统将采购单、收货单与发票自动核验。'}</p><form id="reconcile-form"><div class="form-grid section-gap">${receipt?`<label>实收数量（片）<input name="quantity" type="number" min="1" required value="${escapeHtml(quantity)}"></label><label>收货金额（元）<input name="amount" type="number" min="0.01" step="0.01" required value="${escapeHtml(amount)}"></label><label>收货人<input name="receiver" required value="仓储专员"></label><label>仓储位置<input name="location" required value="ESD-A / 验收区"></label>`:`<label class="full">发票号码<input name="invoiceNumber" required value="INV-${Date.now()}"></label><label>开票数量（片）<input name="quantity" type="number" min="1" required value="${escapeHtml(quantity)}"></label><label>含税金额（元）<input name="amount" type="number" min="0.01" step="0.01" required value="${escapeHtml(amount)}"></label><label>税率（%）<input name="taxRate" type="number" min="0" step="0.01" value="13.00"></label>`}</div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">保存动作将写入业务事件流并生成 Trace ID。</small><button class="primary" type="submit">保存并重新核验</button></div></form>`);
-  formTask($('#reconcile-form'),f=>api(`/control-tower/reconciliation/${id}/${mode}`,{method:'POST',body:JSON.stringify(Object.fromEntries(f))}));
+  const id = button.dataset.reconcile;
+  const quantity = button.dataset.orderQuantity;
+  const amount = button.dataset.orderAmount;
+  modal('录入供应商发票', `<p class="notice">录入发票后，系统将采购单、收货单与发票自动核验。</p>
+    <form id="reconcile-form">
+      <div class="form-grid section-gap">
+        <label class="full">发票号码<input name="invoiceNumber" required value="INV-${Date.now()}"></label>
+        <label>开票数量（片）<input name="quantity" type="number" min="1" required value="${escapeHtml(quantity)}"></label>
+        <label>含税金额（元）<input name="amount" type="number" min="0.01" step="0.01" required value="${escapeHtml(amount)}"></label>
+        <label>税率（%）<input name="taxRate" type="number" min="0" step="0.01" value="13.00"></label>
+      </div>
+      <p class="form-error" role="alert"></p>
+      <div class="form-actions"><button class="primary" type="submit">保存并重新核验</button></div>
+    </form>`);
+  formTask($('#reconcile-form'), fields => api(`/control-tower/reconciliation/${id}/invoice`,
+    {method:'POST',body:JSON.stringify(Object.fromEntries(fields))}));
 }
+
 async function newPart() {
   modal('新建芯片物料',`<form id="part-form"><div class="form-grid">${[['partCode','物料编码'],['name','物料名称'],['manufacturerPartNumber','制造商料号 MPN'],['manufacturer','制造商'],['packageType','封装'],['temperatureGrade','温度等级']].map(([name,label])=>`<label>${label}<input name="${name}" required maxlength="${name==='partCode'?50:100}"></label>`).join('')}<label>芯片分类<select name="category">${state.categories.map(c=>`<option>${c}</option>`).join('')}</select></label><label>供应商<select name="supplierId" required>${state.suppliers.map(s=>`<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></label>${[['purchasePrice','采购单价（元 / 片）','0.01','0.01'],['minOrderQuantity','最小起订量（片）','1','1'],['leadTimeDays','交期（天）','1','1'],['stockWarningValue','预警库存（片）','0','1']].map(([name,label,min,step])=>`<label>${label}<input name="${name}" type="number" required min="${min}" step="${step}"></label>`).join('')}<label class="full">规格参数<input name="specification" maxlength="200"></label></div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">新增后可通过入库操作建立库存。</small><button class="primary" type="submit">保存物料</button></div></form>`);
   formTask($('#part-form'),f=>{const body=Object.fromEntries(f);for(const k of ['supplierId','purchasePrice','minOrderQuantity','leadTimeDays','stockWarningValue'])body[k]=Number(body[k]);body.unit='片';body.model=body.manufacturerPartNumber;return api('/parts/create',{method:'POST',body:JSON.stringify(body)});});
@@ -276,6 +415,7 @@ function bindView() {
   document.querySelectorAll('[data-replenish]').forEach(el=>el.onclick=()=>run(()=>newOrder(el.dataset.replenish,Number(el.dataset.quantity))));
   document.querySelectorAll('[data-replenishment-detail]').forEach(el=>el.onclick=()=>run(()=>replenishmentDetails(el.dataset.replenishmentDetail)));
   document.querySelectorAll('[data-stock]').forEach(el=>el.onclick=()=>run(()=>stockForm(el.dataset.stock,el.dataset.stockMode)));
+  document.querySelectorAll('[data-receipt-batches]').forEach(el=>el.onclick=()=>run(()=>openReceiptBatches(el.dataset.receiptBatches)));
   document.querySelectorAll('[data-reconcile]').forEach(el=>el.onclick=()=>reconciliationForm(el));
   document.querySelectorAll('[data-trace]').forEach(el=>el.onclick=async()=>{const events=await api('/control-tower/traces/'+encodeURIComponent(el.dataset.trace));document.querySelectorAll('[data-trace]').forEach(x=>x.classList.toggle('active',x===el));const detail=$('.trace-detail');if(!detail)return;const sourceNames={'procurement-service':'采购服务','workflow-service':'流程引擎','warehouse-service':'仓储服务','inventory-service':'库存服务','finance-service':'财务服务'};detail.innerHTML=`<div class="panel-head"><div><h2>${escapeHtml(events[0]?.orderNumber||'端到端事件时间线')}</h2><small class="mono">${escapeHtml(el.dataset.trace)}</small></div><span class="status">${events.length} 个节点</span></div><div class="event-timeline">${events.map((e,i)=>`<article><div class="event-node"><i>${String(i+1).padStart(2,'0')}</i></div><div class="event-body"><div><strong>${escapeHtml(e.summary)}</strong><span>${escapeHtml(sourceNames[e.source]||e.source)}</span></div><p>${escapeHtml(e.eventType)} · ${escapeHtml(e.actor||'system')}</p><small>${escapeHtml(String(e.occurredAt||'').replace('T',' '))}</small></div></article>`).join('')}</div>`;});
   if($('#status-filter'))$('#status-filter').onchange=e=>{state.status=e.target.value;state.page=1;render();};
@@ -294,6 +434,7 @@ function initLoginAnimation(){
   });
 }
 function showLogin(){
+  if ($('#receipt-batch-form') && $('#modal').open) $('#modal').close();
   state.user=null;$('#login-screen').hidden=false;$('#logout').hidden=true;closeAccountMenu();$('#account-toggle').disabled=true;$('#top-user').textContent='未登录';$('#top-role').textContent='工作账号';$('#top-avatar').textContent='—';$('#account-username').textContent='—';initLoginAnimation();
   if(loginAnimation&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)loginAnimation.play();
   const remembered=localStorage.getItem(rememberedAccountKey);

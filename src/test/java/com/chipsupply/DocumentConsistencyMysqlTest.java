@@ -34,7 +34,8 @@ import static org.mockito.Mockito.*;
 class DocumentConsistencyMysqlTest {
     @Configuration @EnableTransactionManagement @MapperScan("com.chipsupply.mapper")
     @Import({MyBatisPlusConfig.class, PurchaseOrderServiceImpl.class, InventoryServiceImpl.class,
-             BusinessEventService.class, ReconciliationService.class, ProcurementAnalyticsService.class, SupplyIntelligenceService.class})
+             BusinessEventService.class, ReconciliationService.class, ProcurementAnalyticsService.class,
+             SupplyIntelligenceService.class, GoodsReceiptBatchService.class})
     static class Config {
         @Bean DataSource dataSource() {
             return new DriverManagerDataSource(System.getenv("CHIP_TEST_DB_URL"), System.getenv("CHIP_TEST_DB_USER"), System.getenv("CHIP_TEST_DB_PASSWORD"));
@@ -54,6 +55,7 @@ class DocumentConsistencyMysqlTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired PurchaseOrderService orders;
     @Autowired ReconciliationService reconciliation;
+    @Autowired GoodsReceiptBatchService receiptBatches;
     @Autowired PlatformTransactionManager transactions;
     @Autowired AtomicBoolean failSecondPart;
     @Autowired ProcurementAnalyticsService analytics;
@@ -293,5 +295,131 @@ class DocumentConsistencyMysqlTest {
         assertEquals(1.0,((Number)a.get("dailyDemand")).doubleValue());assertTrue(a.get("demandBasis").toString().contains("默认需求"));
         assertEquals(java.time.LocalDateTime.of(2020,1,1,0,0),first.get("generatedAt"));
     }
+
+    @SuppressWarnings("unchecked")
+    @Test void partialReceiptMovesOnlyReceivedUnitsFromTransitIntoStock() {
+        jdbc.update("UPDATE purchase_order SET status=3,total_amount=1000,expected_delivery_date=?,order_time=? WHERE id=1",
+                java.time.LocalDate.now().plusDays(2), java.time.LocalDateTime.now().minusDays(1));
+        jdbc.update("UPDATE order_detail SET quantity=500 WHERE order_id=1");
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,30,5)");
+        long detailId = receiptDetailId(1, 1);
+        reconciliation.saveInvoice(1L, "INV-PARTIAL", 500, new BigDecimal("1000.00"), null);
+        Map<String, Object> before = analytics.replenishmentPart(1L);
+        assertQuantity(30, before, "currentQuantity");
+        assertQuantity(500, before, "inTransitQuantity");
+
+        var first = postReceiptBatch("GR-BATCH-1", receiptLine(detailId, 200));
+        assertFalse(first.replayed());
+        assertEquals(3, first.orderStatus());
+        assertEquals(300, first.remainingQuantity());
+        Map<String, Object> afterFirst = analytics.replenishmentPart(1L);
+        assertQuantity(230, afterFirst, "currentQuantity");
+        assertQuantity(300, afterFirst, "inTransitQuantity");
+        assertQuantity(300, dayRow(afterFirst, 2), "inboundQuantity");
+        Map<String, Object> progress = receiptBatches.get(1L);
+        assertEquals(false, progress.get("legacyReceipt"));
+        Map<String, Object> line = ((List<Map<String, Object>>) progress.get("lines")).get(0);
+        assertQuantity(detailId, line, "orderDetailId");
+        assertQuantity(200, line, "receivedQuantity");
+        assertQuantity(300, line, "remainingQuantity");
+        Map<String, Object> batch = ((List<Map<String, Object>>) progress.get("batches")).get(0);
+        assertEquals("GR-BATCH-1", batch.get("receiptNumber"));
+        assertQuantity(200, batch, "quantity");
+        Map<String, Object> partialMatch = analytics.reconcileOne(1L);
+        assertEquals("WAITING", partialMatch.get("matchStatus"));
+        assertQuantity(200, partialMatch, "receivedQuantity");
+        assertEquals(0, new BigDecimal("400.00").compareTo(new BigDecimal(partialMatch.get("receivedAmount").toString())));
+
+        int events = count("business_event");
+        var replay = postReceiptBatch("GR-BATCH-1", receiptLine(detailId, 200));
+        assertTrue(replay.replayed());
+        assertEquals(events, count("business_event"));
+        assertThrows(DocumentConflictException.class, () -> postReceiptBatch("GR-BATCH-1", receiptLine(detailId, 199)));
+        assertThrows(DocumentConflictException.class, () -> postReceiptBatch("GR-EXCESS", receiptLine(detailId, 301)));
+        assertThrows(DocumentConflictException.class, () -> orders.updateOrderStatus(1L, 4));
+        assertThrows(DocumentConflictException.class, () -> reconciliation.saveReceipt(1L, 500, new BigDecimal("1000.00"), "Receiver", "A"));
+        assertQuantity(230, analytics.replenishmentPart(1L), "currentQuantity");
+        assertEquals(1, count("goods_receipt_batch"));
+
+        var finalBatch = postReceiptBatch("GR-BATCH-2", receiptLine(detailId, 300));
+        assertEquals(4, finalBatch.orderStatus());
+        assertEquals(0, finalBatch.remainingQuantity());
+        Map<String, Object> afterFinal = analytics.replenishmentPart(1L);
+        assertQuantity(530, afterFinal, "currentQuantity");
+        assertQuantity(0, afterFinal, "inTransitQuantity");
+        Map<String, Object> matched = analytics.reconcileOne(1L);
+        assertEquals("MATCHED", matched.get("matchStatus"));
+        assertQuantity(500, matched, "receivedQuantity");
+        assertEquals(0, new BigDecimal("1000.00").compareTo(new BigDecimal(matched.get("receivedAmount").toString())));
+        assertEquals(2, count("goods_receipt_batch"));
+        assertEquals(1, count("goods_receipt"));
+        assertTrue(postReceiptBatch("GR-BATCH-2", receiptLine(detailId, 300)).replayed());
+        assertQuantity(530, analytics.replenishmentPart(1L), "currentQuantity");
+    }
+
+    @Test void legacyReceiptCannotBeConvertedIntoBatchAfterRecording() {
+        jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
+        reconciliation.saveReceipt(1L, 10, new BigDecimal("20.00"), "Receiver", "A");
+        assertEquals(true, receiptBatches.get(1L).get("legacyReceipt"));
+        assertThrows(DocumentConflictException.class,
+                () -> postReceiptBatch("GR-LEGACY-DUPLICATE", receiptLine(receiptDetailId(1, 1), 5)));
+        assertEquals(0, count("inventory"));
+        assertEquals(0, count("goods_receipt_batch"));
+        assertTrue(orders.updateOrderStatus(1L, 4));
+        assertEquals(10, jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1", Integer.class));
+    }
+
+    @Test void failureInSecondBatchLineRollsBackReceiptStockAndEvents() {
+        jdbc.update("UPDATE purchase_order SET status=3,total_amount=40.00 WHERE id=1");
+        jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) VALUES(1,2,10,2.00)");
+        var first = receiptLine(receiptDetailId(1, 1), 5);
+        var second = receiptLine(receiptDetailId(1, 2), 5);
+        failSecondPart.set(true);
+        assertThrows(IllegalStateException.class, () -> postReceiptBatch("GR-ATOMIC", first, second));
+        assertEquals(3, status());
+        for (String table : List.of("goods_receipt_batch_line", "goods_receipt_batch", "goods_receipt",
+                "inventory", "business_event", "outbox_event")) {
+            assertEquals(0, count(table), table);
+        }
+        failSecondPart.set(false);
+        assertEquals(10, postReceiptBatch("GR-ATOMIC", first, second).remainingQuantity());
+        assertEquals(2, count("inventory"));
+        assertEquals(1, count("goods_receipt_batch"));
+    }
+
+    @Test void concurrentReceiptReplaysCannotPostStockTwice() throws Exception {
+        jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
+        var line = receiptLine(receiptDetailId(1, 1), 5);
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            Callable<GoodsReceiptBatchService.BatchResult> submit = () -> {
+                await(start);
+                return postReceiptBatch("GR-CONCURRENT", line);
+            };
+            var first = pool.submit(submit);
+            var second = pool.submit(submit);
+            start.countDown();
+            assertNotEquals(first.get(10, TimeUnit.SECONDS).replayed(), second.get(10, TimeUnit.SECONDS).replayed());
+            assertEquals(1, count("goods_receipt_batch"));
+            assertEquals(5, jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1", Integer.class));
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    private long receiptDetailId(long orderId, long partId) {
+        return jdbc.queryForObject("SELECT id FROM order_detail WHERE order_id=? AND part_id=?", Long.class, orderId, partId);
+    }
+
+    private GoodsReceiptBatchService.ReceiptLine receiptLine(long orderDetailId, int quantity) {
+        return new GoodsReceiptBatchService.ReceiptLine(orderDetailId, quantity);
+    }
+
+    private GoodsReceiptBatchService.BatchResult postReceiptBatch(String receiptNumber, GoodsReceiptBatchService.ReceiptLine... lines) {
+        return receiptBatches.receive(1L, new GoodsReceiptBatchService.ReceiptRequest(receiptNumber, "Receiver", "A", List.of(lines)));
+    }
+
     static void await(CountDownLatch latch) { try { if(!latch.await(5,TimeUnit.SECONDS)) throw new IllegalStateException("test barrier timed out"); } catch(InterruptedException e){Thread.currentThread().interrupt();throw new RuntimeException(e);} }
 }

@@ -64,6 +64,8 @@ flowchart LR
 
 第一次使用 ERP，可以从「决策中心」打开「智能补货」，按物料名称或编码找到目标物料，再点「查看库存预测」。逐日表会显示预计到货、预计耗用和日末库存。需要采购时，可从物料行选择「生成采购申请」并核对建议数量。
 
+仓储或管理员账号可打开 **采购订单 → 采购中的订单 → 登记分批收货**，逐项填写本次到货量、收货人和库位。比如订购 500 片，先登记 200 片，本批入库后库存增加 200 片，剩余 300 片继续按预计交货日计入在途。最后一批确认后，订单转为「已入库」，可在「三单匹配与采购对账」核对累计收货量和发票。
+
 登录、库存出入库、订单流转、三单对账和异常处理的详细步骤见 [ERP 采购协同平台操作手册](https://github.com/LZD88/ChipChain-Procurement-Agent/blob/main/docs/user-guide/README.md#erp-%E9%87%87%E8%B4%AD%E5%8D%8F%E5%90%8C%E5%B9%B3%E5%8F%B0)。
 
 ![ERP 逐日库存预测示例，标注物料和预计缺货日期](https://raw.githubusercontent.com/LZD88/ChipChain-Procurement-Agent/main/docs/user-guide/images/erp-forecast.png)

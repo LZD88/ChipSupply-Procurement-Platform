@@ -187,6 +187,9 @@ td .model{font-size:var(--text-small);line-height:1.6;color:var(--text-secondary
 .replenishment-reason{min-width:240px}
 .replenishment-actions{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
 .replenishment-timeline{max-height:42vh;overflow:auto}
+.receipt-batch-form .table-wrap{overflow-x:auto}
+.receipt-batch-form td:last-child input{width:90px;min-height:36px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;color:var(--ink)}
+.receipt-notice{margin-bottom:12px}
 .replenishment-gap{color:#ad573e;font-weight:600}
 .replenishment-supplier{display:flex;align-items:baseline;gap:8px;width:fit-content;max-width:100%;margin-top:9px;padding:5px 9px;border:1px solid #d2e2d7;border-radius:6px;background:#edf5ef;line-height:1.5}
 .replenishment-supplier>span{flex-shrink:0;font-size:var(--text-caption);color:#526b63}

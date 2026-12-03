@@ -3,6 +3,7 @@ package com.chipsupply.controller;
 import com.chipsupply.audit.Auditable;
 import com.chipsupply.common.Result;
 import com.chipsupply.service.BusinessEventService;
+import com.chipsupply.service.GoodsReceiptBatchService;
 import com.chipsupply.service.ReconciliationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -29,6 +30,7 @@ import java.util.Map;
 public class ProcurementControlController {
     private final ReconciliationService reconciliationService;
     private final BusinessEventService eventService;
+    private final GoodsReceiptBatchService receiptBatches;
 
     @Operation(summary = "三单匹配与采购对账总览")
     @GetMapping("/reconciliation")
@@ -42,6 +44,20 @@ public class ProcurementControlController {
     public Result<Void> saveReceipt(@PathVariable Long orderId, @Valid @RequestBody ReceiptRequest request) {
         reconciliationService.saveReceipt(orderId, request.quantity(), request.amount(), request.receiver(), request.location());
         return Result.success();
+    }
+
+    @Operation(summary = "查询按物料分批收货的进度和历史")
+    @GetMapping("/reconciliation/{orderId}/receipt-batches")
+    public Result<Map<String, Object>> receiptBatches(@PathVariable Long orderId) {
+        return Result.success(receiptBatches.get(orderId));
+    }
+
+    @Operation(summary = "登记分批收货并入账，收齐后完成订单")
+    @PostMapping("/reconciliation/{orderId}/receipt-batches")
+    @Auditable(action = "GOODS_RECEIPT_BATCH_CONFIRM", resourceType = "PURCHASE_ORDER")
+    public Result<GoodsReceiptBatchService.BatchResult> receiveBatch(
+            @PathVariable Long orderId, @Valid @RequestBody GoodsReceiptBatchService.ReceiptRequest request) {
+        return Result.success(receiptBatches.receive(orderId, request));
     }
 
     @Operation(summary = "录入或更新供应商发票")

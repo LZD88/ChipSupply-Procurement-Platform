@@ -67,4 +67,9 @@ class StaticPageTest {
         mvc.perform(get("/recovery.js")).andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("application/javascript"));
         mvc.perform(get("/index.html")).andExpect(content().string(org.hamcrest.Matchers.containsString("type=\"module\" src=\"/portal.js\"")));
     }
+
+    @Test void receiptBatchModuleIsPackaged() throws Exception {
+        mvc.perform(get("/receipt-batches.js")).andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/javascript"));
+    }
 }

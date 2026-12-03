@@ -20,6 +20,7 @@ import org.springframework.context.annotation.*;
 import org.springframework.test.web.servlet.MockMvc;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -32,6 +33,7 @@ class DocumentConflictApiTest {
     @MockBean JwtService jwt;
     @MockBean UserMapper users;
     @MockBean ReconciliationService reconciliation;
+    @MockBean GoodsReceiptBatchService receiptBatches;
     @MockBean BusinessEventService events;
     @MockBean ProcurementAnalyticsService analytics;
     @MockBean ProcurementIssueService issues;
@@ -47,6 +49,36 @@ class DocumentConflictApiTest {
             .header("Authorization","Bearer test-session").contentType("application/json").content("{}"))
             .andExpect(status().isForbidden());
         verifyNoInteractions(reconciliation);
+    }
+    @Test void onlyWarehouseOrAdminCanPostReceiptBatches() throws Exception {
+        String path = "/api/control-tower/reconciliation/1/receipt-batches";
+        String body = """
+                {"receiptNumber":"GR-API-1","receiver":"Fixture","location":"A","lines":[{"orderDetailId":1,"quantity":200}]}
+                """;
+        mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+        for (String role : new String[]{"AGENT", "PURCHASE", "AUDITOR"}) {
+            login(role);
+            mvc.perform(post(path).header("Authorization", "Bearer test-session").contentType("application/json").content(body))
+                    .andExpect(status().isForbidden());
+        }
+        login("AGENT");
+        mvc.perform(get(path).header("Authorization", "Bearer test-session")).andExpect(status().isForbidden());
+        verifyNoInteractions(receiptBatches);
+
+        when(receiptBatches.get(1L)).thenReturn(java.util.Map.of("orderId", 1, "orderStatus", 3));
+        login("AUDITOR");
+        mvc.perform(get(path).header("Authorization", "Bearer test-session")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.orderId").value(1));
+        when(receiptBatches.receive(eq(1L), any(GoodsReceiptBatchService.ReceiptRequest.class)))
+                .thenReturn(new GoodsReceiptBatchService.BatchResult("GR-API-1", 3, 300, false));
+        login("WAREHOUSE");
+        mvc.perform(post(path).header("Authorization", "Bearer test-session").contentType("application/json").content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.remainingQuantity").value(300))
+                .andExpect(jsonPath("$.data.replayed").value(false));
+    }
+    @Test void receiptBatchScriptIsAvailableBeforeLogin() throws Exception {
+        mvc.perform(get("/receipt-batches.js")).andExpect(status().isOk());
     }
     @Test void documentConflictIsStructuredAndReadable() throws Exception {
         login("PURCHASE");

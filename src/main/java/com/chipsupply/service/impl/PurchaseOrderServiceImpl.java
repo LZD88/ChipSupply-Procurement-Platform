@@ -23,11 +23,13 @@ import com.chipsupply.service.ReconciliationService;
 import com.chipsupply.common.enums.OrderStatusEnum;
 import com.chipsupply.common.enums.ResultCode;
 import com.chipsupply.common.exception.BusinessException;
+import com.chipsupply.common.exception.DocumentConflictException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -189,7 +191,12 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
                     "不允许从“" + (current == null ? existing.getStatus() : current.getDescription())
                             + "”流转到“" + (target == null ? status : target.getDescription()) + "”");
         }
-        if (target == OrderStatusEnum.STORED) reconciliationService.validateReceiptForPosting(id);
+        if (target == OrderStatusEnum.STORED) {
+            if (reconciliationService.hasBatchReceipts(id)) {
+                throw new DocumentConflictException("RECEIPT_BATCH_ACTIVE", "请收齐剩余物料，最后一批会完成订单入库。");
+            }
+            reconciliationService.validateReceiptForPosting(id);
+        }
         if (baseMapper.transitionStatus(id, existing.getStatus(), status) != 1) {
             throw new com.chipsupply.common.exception.DocumentConflictException("ORDER_STATE_CONFLICT", "订单状态已被其他请求修改，请刷新后重试");
         }
@@ -211,10 +218,21 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean removeById(Serializable id) {
+        if (!(id instanceof Long orderId) || baseMapper.lockById(orderId) == null) return false;
+        if (reconciliationService.hasBatchReceipts(orderId)) {
+            throw new DocumentConflictException("RECEIPT_BATCH_ACTIVE", "此订单已有库存入账记录，不能删除。");
+        }
+        return super.removeById(id);
+    }
+
+    @Override
     public List<OrderStatusEnum> getAllowedTransitions(Long id) {
         PurchaseOrder order = getById(id);
         if (order == null) return List.of();
         OrderStatusEnum current = OrderStatusEnum.getByCode(order.getStatus());
+        if (current == OrderStatusEnum.PURCHASING && reconciliationService.hasBatchReceipts(id)) return List.of();
         return current == null ? List.of() : current.allowedTransitions();
     }
 

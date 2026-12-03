@@ -35,7 +35,7 @@ public class ReconciliationService {
                        COALESCE(SUM(od.quantity),0) AS orderQuantity,
                        MIN(s.name) AS supplierName,
                        gr.id AS receiptId,gr.receipt_number AS receiptNumber,gr.received_quantity AS receivedQuantity,
-                       gr.received_amount AS receivedAmount,gr.received_at AS receivedAt,
+                       gr.received_amount AS receivedAmount,gr.received_at AS receivedAt,gr.status AS receiptStatus,
                        si.id AS invoiceId,si.invoice_number AS invoiceNumber,si.invoice_quantity AS invoiceQuantity,
                        si.invoice_amount AS invoiceAmount,si.invoice_date AS invoiceDate,si.status AS invoiceStatus
                 FROM purchase_order o
@@ -73,7 +73,15 @@ public class ReconciliationService {
         if (number(order.get("status")).intValue() == 4) {
             throw new DocumentConflictException("RECEIPT_ALREADY_POSTED", "订单已入库，普通单据补录不能调整库存或修改已入库数量、金额。");
         }
+        if (hasBatchReceipts(orderId)) {
+            throw new DocumentConflictException("RECEIPT_BATCH_ACTIVE", "此订单已有分批收货记录，请继续登记剩余物料。");
+        }
         writeReceipt(orderId, quantity, amount, receiver, location);
+    }
+
+    public boolean hasBatchReceipts(Long orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM goods_receipt_batch WHERE order_id=?)", Boolean.class, orderId));
     }
 
     private void writeReceipt(Long orderId, Integer quantity, BigDecimal amount, String receiver, String location) {
@@ -161,6 +169,7 @@ public class ReconciliationService {
         Map<String, Object> item = new LinkedHashMap<>(row);
         boolean hasReceipt = row.get("receiptId") != null;
         boolean hasInvoice = row.get("invoiceId") != null;
+        boolean partial = "PARTIAL".equals(row.get("receiptStatus"));
         int orderQty = number(row.get("orderQuantity")).intValue();
         int receiptQty = number(row.get("receivedQuantity")).intValue();
         int invoiceQty = number(row.get("invoiceQuantity")).intValue();
@@ -169,20 +178,21 @@ public class ReconciliationService {
         BigDecimal invoiceAmount = decimal(row.get("invoiceAmount"));
         BigDecimal amountDifference = hasInvoice ? invoiceAmount.subtract(poAmount) : BigDecimal.ZERO;
         List<String> differences = new ArrayList<>();
+        if (partial) differences.add("仍有物料未收齐");
         if (!hasReceipt) differences.add("缺少收货单");
         if (!hasInvoice) differences.add("缺少供应商发票");
-        if (hasReceipt && orderQty != receiptQty) differences.add("采购数量与实收数量不一致");
-        if (hasReceipt && hasInvoice && receiptQty != invoiceQty) differences.add("实收数量与开票数量不一致");
-        if (hasReceipt && receiptAmount.subtract(poAmount).abs().compareTo(AMOUNT_TOLERANCE) > 0) differences.add("采购金额与收货金额不一致");
+        if (hasReceipt && !partial && orderQty != receiptQty) differences.add("采购数量与实收数量不一致");
+        if (hasReceipt && !partial && hasInvoice && receiptQty != invoiceQty) differences.add("实收数量与开票数量不一致");
+        if (hasReceipt && !partial && receiptAmount.subtract(poAmount).abs().compareTo(AMOUNT_TOLERANCE) > 0) differences.add("采购金额与收货金额不一致");
         if (hasInvoice && amountDifference.abs().compareTo(AMOUNT_TOLERANCE) > 0) differences.add("发票金额超出容差");
-        String status = !hasReceipt || !hasInvoice ? "WAITING" : differences.isEmpty() ? "MATCHED" : "DISCREPANCY";
+        String status = partial || !hasReceipt || !hasInvoice ? "WAITING" : differences.isEmpty() ? "MATCHED" : "DISCREPANCY";
         item.put("matchStatus", status);
         item.put("amountDifference", amountDifference.setScale(2, RoundingMode.HALF_UP));
         item.put("differences", differences);
         item.put("nextAction", switch (status) {
             case "MATCHED" -> "核验通过，可进入付款审批";
             case "DISCREPANCY" -> "冻结付款，指派采购或仓储复核差异";
-            default -> !hasReceipt ? "等待仓储确认收货" : "等待财务录入供应商发票";
+            default -> partial ? "等待仓储收齐剩余物料" : !hasReceipt ? "等待仓储确认收货" : "等待财务录入供应商发票";
         });
         return item;
     }

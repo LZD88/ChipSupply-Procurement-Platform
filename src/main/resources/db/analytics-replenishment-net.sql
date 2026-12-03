@@ -45,12 +45,22 @@ WITH parameters AS (
            CASE WHEN outboundDates>=3 AND observedOutboundDays>=30 THEN 'OUTBOUND'
                 WHEN historyQuantity>0 THEN 'PURCHASE_HISTORY' ELSE 'SAFETY_STOCK_DEFAULT' END AS demandSource
     FROM demand_history d
-), commitments AS (
-    SELECT f.partId, DATEDIFF(o.expected_delivery_date,f.asOfDate) AS arrivalDay, SUM(d.quantity) AS quantity
+), open_order_lines AS (
+    SELECT f.partId, d.id AS orderDetailId, d.quantity, f.nowTime,
+           DATEDIFF(o.expected_delivery_date,f.asOfDate) AS arrivalDay
     FROM materials f JOIN order_detail d ON d.part_id=f.partId AND d.deleted=0
     JOIN purchase_order o ON o.id=d.order_id AND o.deleted=0 AND o.status IN (2,3)
     WHERE d.quantity>0 AND o.order_time<=f.nowTime
-    GROUP BY f.partId, DATEDIFF(o.expected_delivery_date,f.asOfDate)
+), received_by_line AS (
+    SELECT o.orderDetailId, SUM(l.quantity) AS quantity
+    FROM open_order_lines o JOIN goods_receipt_batch_line l ON l.order_detail_id=o.orderDetailId
+    JOIN goods_receipt_batch b ON b.id=l.batch_id AND b.received_at<=o.nowTime
+    GROUP BY o.orderDetailId
+), commitments AS (
+    SELECT o.partId, o.arrivalDay, SUM(o.quantity-COALESCE(r.quantity,0)) AS quantity
+    FROM open_order_lines o LEFT JOIN received_by_line r ON r.orderDetailId=o.orderDetailId
+    WHERE o.quantity>COALESCE(r.quantity,0)
+    GROUP BY o.partId, o.arrivalDay
 ), commitment_summary AS (
     SELECT c.partId,
            SUM(CASE WHEN c.arrivalDay BETWEEN 0 AND f.horizonDays THEN c.quantity ELSE 0 END) AS inTransitQuantity,

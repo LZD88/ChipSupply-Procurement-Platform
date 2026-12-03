@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS `goods_receipt` (
   `received_at` datetime NOT NULL COMMENT '收货时间',
   `warehouse_location` varchar(100) DEFAULT NULL COMMENT '收货库位',
   `receiver` varchar(100) DEFAULT NULL COMMENT '收货人',
-  `status` varchar(20) NOT NULL DEFAULT 'CONFIRMED' COMMENT 'DRAFT/CONFIRMED',
+  `status` varchar(20) NOT NULL DEFAULT 'CONFIRMED' COMMENT 'DRAFT/PARTIAL/CONFIRMED',
   `remark` varchar(500) DEFAULT NULL COMMENT '备注',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -223,6 +223,33 @@ CREATE TABLE IF NOT EXISTS `goods_receipt` (
   UNIQUE KEY `uk_receipt_order` (`order_id`),
   CONSTRAINT `fk_receipt_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购收货单';
+
+CREATE TABLE IF NOT EXISTS `goods_receipt_batch` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '收货批次ID',
+  `order_id` bigint NOT NULL COMMENT '采购订单ID',
+  `receipt_number` varchar(50) NOT NULL COMMENT '分批收货单编号',
+  `received_at` datetime(6) NOT NULL COMMENT '本批入库时间',
+  `warehouse_location` varchar(100) NOT NULL COMMENT '收货库位',
+  `receiver` varchar(100) NOT NULL COMMENT '收货人',
+  `request_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '幂等请求摘要',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_receipt_batch_number` (`receipt_number`),
+  KEY `idx_receipt_batch_order` (`order_id`, `id`),
+  CONSTRAINT `fk_receipt_batch_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='已入库采购收货批次';
+
+CREATE TABLE IF NOT EXISTS `goods_receipt_batch_line` (
+  `batch_id` bigint NOT NULL COMMENT '收货批次ID',
+  `order_detail_id` bigint NOT NULL COMMENT '采购订单明细ID',
+  `quantity` int NOT NULL COMMENT '本批实收数量',
+  `amount` decimal(12,2) NOT NULL COMMENT '按订单单价计算的本批实收金额',
+  PRIMARY KEY (`batch_id`, `order_detail_id`),
+  KEY `idx_receipt_batch_line_detail` (`order_detail_id`, `batch_id`),
+  CONSTRAINT `fk_receipt_batch_line_batch` FOREIGN KEY (`batch_id`) REFERENCES `goods_receipt_batch` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_receipt_batch_line_detail` FOREIGN KEY (`order_detail_id`) REFERENCES `order_detail` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `ck_receipt_batch_quantity` CHECK (`quantity` > 0),
+  CONSTRAINT `ck_receipt_batch_amount` CHECK (`amount` >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购收货批次明细';
 
 -- 11. 供应商发票：三单匹配中的应付依据
 CREATE TABLE IF NOT EXISTS `supplier_invoice` (
