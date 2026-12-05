@@ -11,6 +11,7 @@ import java.time.format.DateTimeFormatter;
 public class CustomLocalDateTimeDeserializer extends JsonDeserializer<LocalDateTime> {
 
     private static final DateTimeFormatter ISO_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS");
+    private static final DateTimeFormatter ORDER_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     @Override
     public LocalDateTime deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
@@ -20,6 +21,9 @@ public class CustomLocalDateTimeDeserializer extends JsonDeserializer<LocalDateT
         }
 
         String cleanedValue = value.trim();
+        if (cleanedValue.length() == 19 && cleanedValue.charAt(10) == ' ') {
+            return LocalDateTime.parse(cleanedValue, ORDER_FORMATTER);
+        }
 
         if (cleanedValue.endsWith("Z")) {
             cleanedValue = cleanedValue.substring(0, cleanedValue.length() - 1);
