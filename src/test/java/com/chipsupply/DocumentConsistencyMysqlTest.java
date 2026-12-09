@@ -56,6 +56,7 @@ class DocumentConsistencyMysqlTest {
     @Autowired PurchaseOrderService orders;
     @Autowired ReconciliationService reconciliation;
     @Autowired GoodsReceiptBatchService receiptBatches;
+    @Autowired InventoryService inventory;
     @Autowired PlatformTransactionManager transactions;
     @Autowired AtomicBoolean failSecondPart;
     @Autowired ProcurementAnalyticsService analytics;
@@ -297,6 +298,42 @@ class DocumentConsistencyMysqlTest {
     }
 
     @SuppressWarnings("unchecked")
+    @Test void receiptsAndOutboundTrackEachLocationAndRetainTheMaterialTotal() {
+        jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
+        long lineId = receiptDetailId(1, 1);
+        jdbc.update("UPDATE order_detail SET quantity=500 WHERE id=?", lineId);
+        jdbc.update("UPDATE purchase_order SET total_amount=1000 WHERE id=1");
+        var first = new GoodsReceiptBatchService.ReceiptRequest("GR-AT-A", "Receiver", "A",
+                List.of(receiptLine(lineId, 200)));
+        var second = new GoodsReceiptBatchService.ReceiptRequest("GR-AT-B", "Receiver", "B",
+                List.of(receiptLine(lineId, 300)));
+        receiptBatches.receive(1L, first);
+        receiptBatches.receive(1L, second);
+
+        assertThrows(DocumentConflictException.class, () -> inventory.outbound(1L, 50));
+        assertFalse(inventory.outbound(1L, 201, "A"));
+        assertTrue(inventory.outbound(1L, 50, "A"));
+        assertEquals(List.of(new com.chipsupply.dto.InventoryWithPart.LocationBalance("A", 150),
+                             new com.chipsupply.dto.InventoryWithPart.LocationBalance("B", 300)), inventory.locations(1L));
+        assertQuantity(450, analytics.replenishmentPart(1L), "currentQuantity");
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM business_event
+                WHERE event_type='INVENTORY_OUTBOUND' AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.warehouseLocation'))='A'
+                """, Integer.class));
+    }
+
+    @Test void olderStockUsesAnUnverifiedLocationUntilItIsCounted() {
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,warehouse_location) VALUES(1,30,'Old label')");
+        var carried = new com.chipsupply.dto.InventoryWithPart.LocationBalance("待核实库位", 30);
+        assertEquals(List.of(carried), inventory.locations(1L));
+        assertTrue(inventory.inbound(1L, 20, "B"));
+        assertTrue(inventory.locations(1L).contains(carried));
+        assertTrue(inventory.outbound(1L, 10, "待核实库位"));
+        assertEquals(40, inventory.locations(1L).stream().mapToInt(
+                com.chipsupply.dto.InventoryWithPart.LocationBalance::quantity).sum());
+        assertQuantity(40, analytics.replenishmentPart(1L), "currentQuantity");
+    }
+
     @Test void partialReceiptMovesOnlyReceivedUnitsFromTransitIntoStock() {
         jdbc.update("UPDATE purchase_order SET status=3,total_amount=1000,expected_delivery_date=?,order_time=? WHERE id=1",
                 java.time.LocalDate.now().plusDays(2), java.time.LocalDateTime.now().minusDays(1));

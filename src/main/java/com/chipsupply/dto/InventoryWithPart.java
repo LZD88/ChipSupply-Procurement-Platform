@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
  * 库存信息（含芯片物料详情）
  */
 public class InventoryWithPart {
+    public record LocationBalance(String warehouseLocation, int quantity) {}
 
     private Long id;
     private Long partId;

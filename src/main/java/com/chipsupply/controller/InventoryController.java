@@ -5,6 +5,7 @@ import com.chipsupply.common.PageResult;
 import com.chipsupply.common.Result;
 import com.chipsupply.common.enums.ResultCode;
 import com.chipsupply.dto.InventoryWithPart;
+import com.chipsupply.dto.InventoryWithPart.LocationBalance;
 import com.chipsupply.entity.Inventory;
 import com.chipsupply.service.InventoryService;
 import com.chipsupply.audit.Auditable;
@@ -88,12 +89,18 @@ public class InventoryController {
     @Auditable(action = "INVENTORY_OUTBOUND", resourceType = "INVENTORY")
     public Result<Void> outbound(
             @Parameter(description = "物料ID") @RequestParam Long partId,
-            @Parameter(description = "出库数量") @RequestParam Integer quantity) {
-        boolean success = inventoryService.outbound(partId, quantity);
+            @Parameter(description = "出库数量") @RequestParam Integer quantity,
+            @Parameter(description = "出库库位") @RequestParam(required = false) String warehouseLocation) {
+        boolean success = inventoryService.outbound(partId, quantity, warehouseLocation);
         if (!success) {
             return Result.error(ResultCode.INSUFFICIENT_INVENTORY);
         }
         return Result.success();
+    }
+
+    @GetMapping("/locations")
+    public Result<List<LocationBalance>> locations(@RequestParam Long partId) {
+        return Result.success(inventoryService.locations(partId));
     }
 
     /**

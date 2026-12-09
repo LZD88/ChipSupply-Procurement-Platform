@@ -3,6 +3,7 @@ package com.chipsupply.service;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.chipsupply.dto.InventoryWithPart;
+import com.chipsupply.dto.InventoryWithPart.LocationBalance;
 import com.chipsupply.entity.Inventory;
 
 import java.util.List;
@@ -40,6 +41,10 @@ public interface InventoryService extends IService<Inventory> {
      * @return 是否成功
      */
     boolean outbound(Long partId, Integer quantity);
+
+    boolean outbound(Long partId, Integer quantity, String warehouseLocation);
+
+    List<LocationBalance> locations(Long partId);
 
     /**
      * 获取库存预警列表

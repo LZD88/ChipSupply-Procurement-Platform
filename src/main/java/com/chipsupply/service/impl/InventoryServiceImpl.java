@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.chipsupply.common.exception.DocumentConflictException;
 import com.chipsupply.dto.InventoryWithPart;
+import com.chipsupply.dto.InventoryWithPart.LocationBalance;
 import com.chipsupply.entity.Inventory;
 import com.chipsupply.entity.Part;
 import com.chipsupply.mapper.InventoryMapper;
@@ -17,7 +19,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,13 @@ import java.util.stream.Collectors;
  */
 @Service
 public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory> implements InventoryService {
+    private static final String UNVERIFIED_LOCATION = "待核实库位";
+    private static final String LOCATION_FILTER = """
+            (EXISTS (SELECT 1 FROM inventory_location l WHERE l.part_id=inventory.part_id
+                AND l.current_quantity>0 AND l.warehouse_location LIKE {0})
+             OR (inventory.current_quantity>0 AND '待核实库位' LIKE {0}
+                AND NOT EXISTS (SELECT 1 FROM inventory_location l WHERE l.part_id=inventory.part_id)))
+            """;
 
     @Autowired
     private PartMapper partMapper;
@@ -44,7 +52,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
         LambdaQueryWrapper<Inventory> wrapper = new LambdaQueryWrapper<>();
 
         if (StringUtils.hasText(warehouseLocation)) {
-            wrapper.like(Inventory::getWarehouseLocation, warehouseLocation);
+            wrapper.apply(LOCATION_FILTER, "%" + warehouseLocation + "%");
         }
 
         wrapper.orderByDesc(Inventory::getCreateTime);
@@ -66,13 +74,21 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
         }
 
         int safetyStock = part.getStockWarningValue() != null ? part.getStockWarningValue() : 100;
-        boolean success = hotData.withInventoryLock(partId, () ->
-                baseMapper.atomicInbound(partId, quantity, safetyStock,
-                        StringUtils.hasText(warehouseLocation) ? warehouseLocation : null) > 0);
+        String location = StringUtils.hasText(warehouseLocation) ? warehouseLocation.strip() : UNVERIFIED_LOCATION;
+        validateLocation(location);
+        boolean success = hotData.withInventoryLock(partId, () -> {
+            if (baseMapper.atomicInbound(partId, quantity, safetyStock) == 0) return false;
+            Integer balance = baseMapper.lockQuantity(partId);
+            if (balance == null) throw stockConflict();
+            baseMapper.backfillLocation(partId, balance - quantity);
+            baseMapper.addLocationStock(partId, location, quantity);
+            baseMapper.refreshLocationSummary(partId);
+            return true;
+        });
         if (success && eventService != null) {
             eventService.record("INVENTORY_INBOUND", "PART", partId, null,
                     "inventory-service", part.getName() + " 完成入库",
-                    Map.of("partId", partId, "quantity", quantity));
+                    Map.of("partId", partId, "quantity", quantity, "warehouseLocation", location));
         }
         if (success) evictInventoryCache(partId);
         return success;
@@ -81,17 +97,57 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean outbound(Long partId, Integer quantity) {
+        return outbound(partId, quantity, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean outbound(Long partId, Integer quantity, String warehouseLocation) {
         if (partId == null || quantity == null || quantity <= 0) {
             return false;
         }
 
-        boolean success = hotData.withInventoryLock(partId, () -> baseMapper.atomicOutbound(partId, quantity) == 1);
-        if (success && eventService != null) {
-            eventService.record("INVENTORY_OUTBOUND", "PART", partId, null,
-                    "inventory-service", "库存出库完成", Map.of("partId", partId, "quantity", quantity));
-        }
+        String requestedLocation = warehouseLocation == null ? "" : warehouseLocation.strip();
+        validateLocation(requestedLocation);
+        boolean success = hotData.withInventoryLock(partId, () -> {
+            Integer balance = baseMapper.lockQuantity(partId);
+            if (balance == null || balance < quantity) return false;
+            baseMapper.backfillLocation(partId, balance);
+            String selectedLocation = requestedLocation;
+            if (selectedLocation.isEmpty()) {
+                List<String> stocked = baseMapper.lockOutboundLocations(partId);
+                if (stocked.size() > 1) {
+                    throw new DocumentConflictException("INVENTORY_LOCATION_REQUIRED", "该物料存放在多个库位，请选择出库库位。");
+                }
+                if (stocked.isEmpty()) return false;
+                selectedLocation = stocked.get(0);
+            }
+            if (baseMapper.removeLocationStock(partId, selectedLocation, quantity) != 1) return false;
+            if (baseMapper.atomicOutbound(partId, quantity) != 1) throw stockConflict();
+            baseMapper.refreshLocationSummary(partId);
+            if (eventService != null) {
+                eventService.record("INVENTORY_OUTBOUND", "PART", partId, null, "inventory-service",
+                        "库存出库完成", Map.of("partId", partId, "quantity", quantity, "warehouseLocation", selectedLocation));
+            }
+            return true;
+        });
         if (success) evictInventoryCache(partId);
         return success;
+    }
+
+    @Override
+    public List<LocationBalance> locations(Long partId) {
+        return baseMapper.locations(partId);
+    }
+
+    private static void validateLocation(String location) {
+        if (location.length() > 100) {
+            throw new DocumentConflictException("INVALID_INVENTORY_LOCATION", "库位不能超过 100 个字符。");
+        }
+    }
+
+    private static DocumentConflictException stockConflict() {
+        return new DocumentConflictException("INVENTORY_BALANCE_CONFLICT", "库存入账失败，请刷新后重试。");
     }
 
     @Override
@@ -155,7 +211,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
         }
 
         if (StringUtils.hasText(warehouseLocation)) {
-            wrapper.like(Inventory::getWarehouseLocation, warehouseLocation);
+            wrapper.apply(LOCATION_FILTER, "%" + warehouseLocation + "%");
         }
 
         wrapper.orderByDesc(Inventory::getCreateTime);

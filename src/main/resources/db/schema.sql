@@ -135,6 +135,15 @@ CREATE TABLE IF NOT EXISTS `inventory` (
   CONSTRAINT `fk_inventory_part` FOREIGN KEY (`part_id`) REFERENCES `part` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='库存表';
 
+CREATE TABLE IF NOT EXISTS `inventory_location` (
+  `part_id` bigint NOT NULL,
+  `warehouse_location` varchar(100) NOT NULL,
+  `current_quantity` int NOT NULL,
+  PRIMARY KEY (`part_id`, `warehouse_location`),
+  CONSTRAINT `fk_location_inventory` FOREIGN KEY (`part_id`) REFERENCES `inventory` (`part_id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_location_quantity` CHECK (`current_quantity` >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='物料库位余额';
+
 -- 7. 安全与业务审计日志（只允许追加和查询，不提供修改/删除接口）
 CREATE TABLE IF NOT EXISTS `audit_log` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '审计ID',
