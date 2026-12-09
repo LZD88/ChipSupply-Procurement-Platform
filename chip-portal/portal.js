@@ -91,7 +91,7 @@ async function inventory() {
   const result=await api('/inventory/page?'+params({current:state.page,size:10,partName:state.search}));
   const warnings=state.warningOnly?await api('/inventory/warning'):null;
   const records=warnings?warnings.filter(w=>!state.search||w.partDetail?.name?.includes(state.search)):result.records;
-  return `<div class="toolbar"><input class="search-field" id="search" aria-label="搜索库存" placeholder="搜索芯片名称" value="${escapeHtml(state.search)}"><label><input type="checkbox" id="warning-only" ${state.warningOnly?'checked':''}> 仅查看库存预警</label><span class="count-label">数量单位：片</span></div><section class="panel">${records.length?table(['芯片物料','仓储位置','现有 / 安全库存','库存状态','最近入库','操作'],records.map(w=>`<tr><td>${partLabel(w.partDetail)}</td><td>${escapeHtml(w.warehouseLocation)}</td><td class="mono">${num(w.currentQuantity)} / ${num(w.safetyStock)}<div class="stock-track ${w.currentQuantity<=w.safetyStock?'low':''}"><i style="width:${Math.min(100,100*w.currentQuantity/Math.max(w.safetyStock*3,1))}%"></i></div></td><td><span class="status ${w.currentQuantity<=w.safetyStock?'s1':''}">${w.currentQuantity<=w.safetyStock?'建议补货':'库存充足'}</span></td><td class="mono">${escapeHtml(w.lastInboundTime?.slice(0,10)||'—')}</td><td><button class="text-button" data-stock="${w.partId}" data-stock-mode="inbound">入库</button> · <button class="text-button" data-stock="${w.partId}" data-stock-mode="outbound">出库</button></td></tr>`)):'<div class="empty">暂无匹配的库存记录。</div>'}${warnings?'':pagination(result)}</section>`;
+  return `<div class="toolbar"><input class="search-field" id="search" aria-label="搜索库存" placeholder="搜索芯片名称" value="${escapeHtml(state.search)}"><label><input type="checkbox" id="warning-only" ${state.warningOnly?'checked':''}> 仅查看库存预警</label><span class="count-label">数量单位：片</span></div><section class="panel">${records.length?table(['芯片物料','仓储位置','现有 / 安全库存','库存状态','最近入库','操作'],records.map(w=>`<tr><td>${partLabel(w.partDetail)}</td><td><button class="text-button" data-stock-locations="${w.partId}">查看库位</button></td><td class="mono">${num(w.currentQuantity)} / ${num(w.safetyStock)}<div class="stock-track ${w.currentQuantity<=w.safetyStock?'low':''}"><i style="width:${Math.min(100,100*w.currentQuantity/Math.max(w.safetyStock*3,1))}%"></i></div></td><td><span class="status ${w.currentQuantity<=w.safetyStock?'s1':''}">${w.currentQuantity<=w.safetyStock?'建议补货':'库存充足'}</span></td><td class="mono">${escapeHtml(w.lastInboundTime?.slice(0,10)||'—')}</td><td><button class="text-button" data-stock="${w.partId}" data-stock-mode="inbound">入库</button> · <button class="text-button" data-stock="${w.partId}" data-stock-mode="outbound">出库</button></td></tr>`)):'<div class="empty">暂无匹配的库存记录。</div>'}${warnings?'':pagination(result)}</section>`;
 }
 async function orders() {
   const result=await api('/orders/page?'+params({current:state.page,size:10,orderNumber:state.search,status:state.status}));
@@ -376,8 +376,31 @@ function showReceiptBatches(orderId, detail, notice, active, user) {
   };
 }
 async function stockForm(id, mode) {
-  const p=await api('/parts/get/'+id);const inbound=mode==='inbound';
-  modal((inbound?'芯片入库':'芯片出库')+' · '+p.name,`<form id="stock-form"><div class="form-grid"><label>数量（片）<input type="number" name="quantity" min="1" step="1" required></label>${inbound?'<label>仓储位置<input name="warehouseLocation" placeholder="留空保留原库位"></label>':''}</div><p class="form-error" role="alert"></p><div class="form-actions"><span class="muted">${escapeHtml(p.model)}</span><button class="primary" type="submit">确认${inbound?'入库':'出库'}</button></div></form>`);
+  const inbound=mode==='inbound';
+  const [part, locations]=await Promise.all([
+    api('/parts/get/'+id),
+    inbound ? [] : api('/inventory/locations?'+params({partId:id})),
+  ]);
+  if (mode==='locations') {
+    const balances=locations.map(location=>`<tr><td>${escapeHtml(location.warehouseLocation)}</td><td>${num(location.quantity)} 片</td></tr>`);
+    modal(part.name+' · 库位库存', balances.length
+      ? table(['库位','当前库存'], balances)
+      : '<p class="empty">该物料暂无可用库存。</p>');
+    return;
+  }
+  if (!inbound && !locations.length) {
+    toast('该物料暂无可出库库存');
+    return;
+  }
+  const locationField=inbound
+    ? '<label>仓储位置<input name="warehouseLocation" maxlength="100" placeholder="留空记入待核实库位"></label>'
+    : `<label>出库库位<select name="warehouseLocation" required><option value="">请选择库位</option>${locations.map(location=>`<option value="${escapeHtml(location.warehouseLocation)}">${escapeHtml(location.warehouseLocation)} · ${num(location.quantity)} 片</option>`).join('')}</select></label>`;
+  modal((inbound?'芯片入库':'芯片出库')+' · '+part.name,`
+    <form id="stock-form">
+      <div class="form-grid"><label>数量（片）<input type="number" name="quantity" min="1" step="1" required></label>${locationField}</div>
+      <p class="form-error" role="alert"></p>
+      <div class="form-actions"><span class="muted">${escapeHtml(part.model)}</span><button class="primary" type="submit">确认${inbound?'入库':'出库'}</button></div>
+    </form>`);
   formTask($('#stock-form'),f=>api('/inventory/'+mode+'?'+params({partId:id,quantity:f.get('quantity'),warehouseLocation:f.get('warehouseLocation')}),{method:'POST'}));
 }
 function reconciliationForm(button) {
@@ -415,6 +438,7 @@ function bindView() {
   document.querySelectorAll('[data-replenish]').forEach(el=>el.onclick=()=>run(()=>newOrder(el.dataset.replenish,Number(el.dataset.quantity))));
   document.querySelectorAll('[data-replenishment-detail]').forEach(el=>el.onclick=()=>run(()=>replenishmentDetails(el.dataset.replenishmentDetail)));
   document.querySelectorAll('[data-stock]').forEach(el=>el.onclick=()=>run(()=>stockForm(el.dataset.stock,el.dataset.stockMode)));
+  document.querySelectorAll('[data-stock-locations]').forEach(el=>el.onclick=()=>run(()=>stockForm(el.dataset.stockLocations,'locations')));
   document.querySelectorAll('[data-receipt-batches]').forEach(el=>el.onclick=()=>run(()=>openReceiptBatches(el.dataset.receiptBatches)));
   document.querySelectorAll('[data-reconcile]').forEach(el=>el.onclick=()=>reconciliationForm(el));
   document.querySelectorAll('[data-trace]').forEach(el=>el.onclick=async()=>{const events=await api('/control-tower/traces/'+encodeURIComponent(el.dataset.trace));document.querySelectorAll('[data-trace]').forEach(x=>x.classList.toggle('active',x===el));const detail=$('.trace-detail');if(!detail)return;const sourceNames={'procurement-service':'采购服务','workflow-service':'流程引擎','warehouse-service':'仓储服务','inventory-service':'库存服务','finance-service':'财务服务'};detail.innerHTML=`<div class="panel-head"><div><h2>${escapeHtml(events[0]?.orderNumber||'端到端事件时间线')}</h2><small class="mono">${escapeHtml(el.dataset.trace)}</small></div><span class="status">${events.length} 个节点</span></div><div class="event-timeline">${events.map((e,i)=>`<article><div class="event-node"><i>${String(i+1).padStart(2,'0')}</i></div><div class="event-body"><div><strong>${escapeHtml(e.summary)}</strong><span>${escapeHtml(sourceNames[e.source]||e.source)}</span></div><p>${escapeHtml(e.eventType)} · ${escapeHtml(e.actor||'system')}</p><small>${escapeHtml(String(e.occurredAt||'').replace('T',' '))}</small></div></article>`).join('')}</div>`;});
