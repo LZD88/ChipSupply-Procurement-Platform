@@ -220,9 +220,14 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean removeById(Serializable id) {
-        if (!(id instanceof Long orderId) || baseMapper.lockById(orderId) == null) return false;
+        if (!(id instanceof Long orderId)) return false;
+        PurchaseOrder order = baseMapper.lockById(orderId);
+        if (order == null) return false;
         if (reconciliationService.hasBatchReceipts(orderId)) {
             throw new DocumentConflictException("RECEIPT_BATCH_ACTIVE", "此订单已有库存入账记录，不能删除。");
+        }
+        if (OrderStatusEnum.getByCode(order.getStatus()) == OrderStatusEnum.STORED) {
+            throw new DocumentConflictException("RECEIPT_ALREADY_POSTED", "此订单已入库，不能删除。");
         }
         return super.removeById(id);
     }

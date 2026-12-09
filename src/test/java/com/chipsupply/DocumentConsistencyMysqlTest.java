@@ -1,9 +1,12 @@
 package com.chipsupply;
 
 import com.chipsupply.common.exception.DocumentConflictException;
+import com.chipsupply.common.exception.GlobalExceptionHandler;
 import com.chipsupply.config.MyBatisPlusConfig;
+import com.chipsupply.controller.PurchaseOrderController;
 import com.chipsupply.entity.*;
 import com.chipsupply.infrastructure.RedisHotDataService;
+import com.chipsupply.security.AgentOrderPolicy;
 import com.chipsupply.service.*;
 import com.chipsupply.service.impl.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +18,8 @@ import org.springframework.context.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -28,6 +33,8 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 @SpringJUnitConfig(DocumentConsistencyMysqlTest.Config.class)
 @EnabledIfEnvironmentVariable(named="CHIP_TEST_DB_URL", matches=".*chip_reliability_test_[0-9a-f]{12}.*")
@@ -392,6 +399,39 @@ class DocumentConsistencyMysqlTest {
         assertEquals(1, count("goods_receipt"));
         assertTrue(postReceiptBatch("GR-BATCH-2", receiptLine(detailId, 300)).replayed());
         assertQuantity(530, analytics.replenishmentPart(1L), "currentQuantity");
+    }
+
+    @Test void postedOrdersCannotBeDeletedThroughOrderApi() throws Exception {
+        jdbc.update("UPDATE purchase_order SET status=3 WHERE id IN (1,2)");
+        assertEquals(5, postReceiptBatch("GR-DELETE-GUARD", receiptLine(receiptDetailId(1, 1), 5)).remainingQuantity());
+        reconciliation.saveReceipt(2L, 10, new BigDecimal("20.00"), "Receiver", "A");
+        assertTrue(orders.updateOrderStatus(2L, 4));
+        reconciliation.saveInvoice(2L, "INV-DELETE-GUARD", 10, new BigDecimal("20.00"), null);
+
+        var controller = new PurchaseOrderController(orders, detailMapper, partMapper,
+                mock(AgentOrderPolicy.class), mock(OrderIdempotencyService.class));
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+        mvc.perform(delete("/api/orders/delete/{id}", 2L))
+                .andExpect(MockMvcResultMatchers.status().isConflict())
+                .andExpect(jsonPath("$.data.reason").value("RECEIPT_ALREADY_POSTED"));
+        mvc.perform(delete("/api/orders/delete/{id}", 1L))
+                .andExpect(MockMvcResultMatchers.status().isConflict())
+                .andExpect(jsonPath("$.data.reason").value("RECEIPT_BATCH_ACTIVE"));
+
+        assertEquals(15, jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1", Integer.class));
+        Map<String, Object> partial = analytics.reconcileOne(1L);
+        assertQuantity(5, partial, "receivedQuantity");
+        assertEquals("WAITING", partial.get("matchStatus"));
+        Map<String, Object> legacy = analytics.reconcileOne(2L);
+        assertQuantity(10, legacy, "receivedQuantity");
+        assertEquals("MATCHED", legacy.get("matchStatus"));
+
+        jdbc.update("INSERT INTO purchase_order(id,order_number,total_amount,status) VALUES(3,'PO-3',20.00,1)");
+        mvc.perform(delete("/api/orders/delete/{id}", 3L))
+                .andExpect(MockMvcResultMatchers.status().isOk());
+        assertNull(orders.getById(3L));
     }
 
     @Test void legacyReceiptCannotBeConvertedIntoBatchAfterRecording() {
