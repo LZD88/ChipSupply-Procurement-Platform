@@ -7,7 +7,7 @@
 
     <groupId>com.chipsupply</groupId>
     <artifactId>ChipSupplyProcurementPlatform</artifactId>
-    <version>1.0.0</version>
+    <version>0.1.0</version>
     <packaging>jar</packaging>
 
     <name>ChipSupply Procurement Platform</name>
