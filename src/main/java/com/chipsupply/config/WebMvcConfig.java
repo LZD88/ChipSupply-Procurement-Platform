@@ -18,15 +18,17 @@ public class WebMvcConfig implements WebMvcConfigurer {
     private final List<String> allowedOrigins;
 
     public WebMvcConfig(@Value("${chipsupply.cors.allowed-origins:}") String configuredOrigins) {
-        this.allowedOrigins = Arrays.stream(configuredOrigins.split(","))
+        List<String> configured = Arrays.stream(configuredOrigins.split(","))
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
+                .toList();
+        if (configured.stream().anyMatch(origin -> origin.contains("*"))) {
+            throw new IllegalArgumentException("chipsupply.cors.allowed-origins must not contain wildcards");
+        }
+        this.allowedOrigins = configured.stream()
                 .map(WebMvcConfig::normalizeOrigin)
                 .distinct()
                 .toList();
-        if (allowedOrigins.stream().anyMatch(origin -> origin.contains("*"))) {
-            throw new IllegalArgumentException("chipsupply.cors.allowed-origins must not contain wildcards");
-        }
         allowedOrigins.forEach(WebMvcConfig::validateOrigin);
     }
 
@@ -45,8 +47,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
     }
 
     private static String normalizeOrigin(String origin) {
-        String normalized = origin.endsWith("/") ? origin.substring(0, origin.length() - 1) : origin;
-        validateOrigin(normalized);
+        String normalized = origin;
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
         return normalized;
     }
 

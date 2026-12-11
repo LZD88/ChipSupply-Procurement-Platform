@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LoginAttemptService {
     private static final DefaultRedisScript<Long> INCREMENT_WITH_TTL = new DefaultRedisScript<>(
             "local count = redis.call('INCR', KEYS[1]) "
-                    + "if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+                    + "if count == 1 or redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
                     + "return count",
             Long.class
     );
@@ -47,20 +47,18 @@ public class LoginAttemptService {
 
     public void reserveAttempt(String username, String remoteAddress) {
         long accountAttempts = reserve(accountKey(username), localKey("account", username));
+        if (accountAttempts > accountLimit) {
+            throw new LoginRateLimitExceeded(window.toSeconds());
+        }
         long ipAttempts = reserve(ipKey(remoteAddress), localKey("ip", remoteAddress));
-        if (accountAttempts > accountLimit || ipAttempts > ipLimit) {
+        if (ipAttempts > ipLimit) {
             throw new LoginRateLimitExceeded(window.toSeconds());
         }
     }
 
-    public void recordSuccess(String username) {
-        String key = accountKey(username);
-        try {
-            redis.delete(key);
-        } catch (Exception ignored) {
-            // The local counter is cleared below even when Redis is unavailable.
-        }
-        local.remove(localKey("account", username));
+    public void recordSuccess(String username, String remoteAddress) {
+        deleteCounter(accountKey(username), localKey("account", username));
+        deleteCounter(ipKey(remoteAddress), localKey("ip", remoteAddress));
     }
 
     private long reserve(String redisKey, String localKey) {
@@ -77,16 +75,26 @@ public class LoginAttemptService {
         return Math.max(localAttempts, sharedAttempts);
     }
 
+    private void deleteCounter(String redisKey, String localKey) {
+        try {
+            redis.delete(redisKey);
+        } catch (Exception ignored) {
+            // The local counter is cleared below even when Redis is unavailable.
+        }
+        local.remove(localKey);
+    }
+
     private long incrementLocal(String key) {
         evictExpiredLocal();
+        String boundedKey = local.size() < 10000 || local.containsKey(key) ? key : "overflow";
         long now = Instant.now().getEpochSecond();
-        return local.compute(key, (ignored, value) -> value == null || value.expiresAt <= now
+        return local.compute(boundedKey, (ignored, value) -> value == null || value.expiresAt <= now
                 ? new LocalWindow(1, now + window.toSeconds())
                 : new LocalWindow(value.count + 1, value.expiresAt)).count;
     }
 
     private void evictExpiredLocal() {
-        if (local.size() <= 10000) {
+        if (local.size() < 10000) {
             return;
         }
         long now = Instant.now().getEpochSecond();

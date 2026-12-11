@@ -82,10 +82,25 @@ class SecurityBoundaryTest {
         for (int index = 0; index < 4; index++) {
             assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
         }
-        attempts.recordSuccess("alice");
+        attempts.recordSuccess("alice", "127.0.0.1");
         for (int index = 0; index < 5; index++) {
             assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
         }
+    }
+
+    @Test
+    void successfulLoginResetsTheSharedSourceIpWindow() {
+        LoginAttemptService attempts = fallbackService(100, 20, 900);
+        for (int index = 0; index < 20; index++) {
+            int current = index;
+            assertDoesNotThrow(() -> attempts.reserveAttempt("user-" + current, "10.0.0.8"));
+        }
+        assertThrows(LoginAttemptService.LoginRateLimitExceeded.class,
+                () -> attempts.reserveAttempt("blocked-user", "10.0.0.8"));
+
+        attempts.recordSuccess("user-0", "10.0.0.8");
+
+        assertDoesNotThrow(() -> attempts.reserveAttempt("next-user", "10.0.0.8"));
     }
 
     @Test

@@ -51,7 +51,7 @@ public class AuthController {
             auditService.recordLogin(login.getUsername(), null, null, "FAILURE", "账号、密码或状态校验失败", request);
             return ResponseEntity.status(401).body(Result.error(ResultCode.UNAUTHORIZED, "用户名或密码错误"));
         }
-        loginAttempts.recordSuccess(login.getUsername());
+        loginAttempts.recordSuccess(login.getUsername(), remoteAddress);
         String token = jwtService.createToken(user);
         auditService.recordLogin(user.getUsername(), user.getId(), user.getRole(), "SUCCESS", "登录成功", request);
         return ResponseEntity.ok(Result.success(new LoginResponse(token, "Bearer", jwtService.getExpirationSeconds(),
