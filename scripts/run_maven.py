@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 from pathlib import Path
 import re
@@ -30,20 +29,22 @@ def run_maven(arguments: list[str], *, env: dict[str, str] | None = None,
         raise ValueError("attempts must be positive")
     command = [maven_executable(), *arguments]
     for attempt in range(1, attempts + 1):
-        result = subprocess.run(
-            command, cwd=cwd, env=env, text=True, errors="replace",
+        transient = False
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env, text=True, errors="replace", bufsize=1,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        if result.stdout:
-            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n", flush=True)
-        if result.returncode == 0:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            transient = transient or bool(TRANSIENT.search(line))
+        returncode = process.wait()
+        if returncode == 0:
             return 0
-        if attempt == attempts or not TRANSIENT.search(result.stdout or ""):
-            return result.returncode
+        if attempt == attempts or not transient:
+            return returncode
         delay = 2 ** attempt
         print(f"Maven transient failure; retrying in {delay} seconds ({attempt}/{attempts})", flush=True)
         time.sleep(delay)
-    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
