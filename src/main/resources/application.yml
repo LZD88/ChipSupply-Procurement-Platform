@@ -138,6 +138,12 @@ chipsupply:
     legacy-max-items: ${CHIP_ANALYTICS_LEGACY_MAX_ITEMS:1000}
   rate-limit:
     order-create-per-minute: ${CHIP_ORDER_RATE_LIMIT:30}
+  cors:
+    allowed-origins: ${CHIP_CORS_ALLOWED_ORIGINS:}
+  login:
+    account-failure-limit: ${CHIP_LOGIN_ACCOUNT_FAILURE_LIMIT:5}
+    ip-failure-limit: ${CHIP_LOGIN_IP_FAILURE_LIMIT:20}
+    window-seconds: ${CHIP_LOGIN_FAILURE_WINDOW_SECONDS:900}
 
 management:
   health:

@@ -90,12 +90,16 @@ flowchart LR
 | `CHIP_DB_PASSWORD` | `123456` | 本地开发默认值，部署时必须覆盖 |
 | `CHIP_SEED_DATA` | `true` | 是否写入预置业务数据 |
 | `CHIP_SQL_LOG_LEVEL` | `debug` | SQL 日志级别 |
+| `CHIP_CORS_ALLOWED_ORIGINS` | 空 | 逗号分隔的可信浏览器来源；留空只允许同源，禁止通配符 |
+| `CHIP_LOGIN_ACCOUNT_FAILURE_LIMIT` | `5` | 单个账号在窗口内允许的失败次数 |
+| `CHIP_LOGIN_IP_FAILURE_LIMIT` | `20` | 单个来源 IP 在窗口内允许的失败次数 |
+| `CHIP_LOGIN_FAILURE_WINDOW_SECONDS` | `900` | 登录失败计数窗口 |
 
 ### 3. 构建并运行
 
 ```bash
 mvn clean test package
-java -jar target/ChipSupplyProcurementPlatform-1.0.0.jar
+java -jar target/ChipSupplyProcurementPlatform-0.1.0.jar
 ```
 
 启动后访问：
