@@ -91,9 +91,9 @@ flowchart LR
 | `CHIP_SEED_DATA` | `true` | 是否写入预置业务数据 |
 | `CHIP_SQL_LOG_LEVEL` | `debug` | SQL 日志级别 |
 | `CHIP_CORS_ALLOWED_ORIGINS` | 空 | 逗号分隔的可信浏览器来源；留空只允许同源，禁止通配符 |
-| `CHIP_LOGIN_ACCOUNT_FAILURE_LIMIT` | `5` | 单个账号在窗口内允许的失败次数 |
-| `CHIP_LOGIN_IP_FAILURE_LIMIT` | `20` | 单个来源 IP 在窗口内允许的失败次数 |
-| `CHIP_LOGIN_FAILURE_WINDOW_SECONDS` | `900` | 登录失败计数窗口 |
+| `CHIP_LOGIN_ACCOUNT_ATTEMPT_LIMIT` | `5` | 单个账号在窗口内允许的登录尝试次数 |
+| `CHIP_LOGIN_IP_ATTEMPT_LIMIT` | `20` | 单个来源 IP 在窗口内允许的登录尝试次数 |
+| `CHIP_LOGIN_ATTEMPT_WINDOW_SECONDS` | `900` | 登录尝试计数窗口 |
 
 ### 3. 构建并运行
 

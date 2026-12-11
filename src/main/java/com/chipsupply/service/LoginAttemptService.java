@@ -2,6 +2,7 @@ package com.chipsupply.service;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -10,12 +11,20 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Counts failed logins by account and source IP; Redis shares state, local counters cover outages. */
+/** Atomically reserves login attempts by account and source IP before password verification. */
 @Service
 public class LoginAttemptService {
+    private static final DefaultRedisScript<Long> INCREMENT_WITH_TTL = new DefaultRedisScript<>(
+            "local count = redis.call('INCR', KEYS[1]) "
+                    + "if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+                    + "return count",
+            Long.class
+    );
+
     private final StringRedisTemplate redis;
     private final int accountLimit;
     private final int ipLimit;
@@ -24,11 +33,11 @@ public class LoginAttemptService {
 
     public LoginAttemptService(
             StringRedisTemplate redis,
-            @Value("${chipsupply.login.account-failure-limit:5}") int accountLimit,
-            @Value("${chipsupply.login.ip-failure-limit:20}") int ipLimit,
+            @Value("${chipsupply.login.account-attempt-limit:5}") int accountLimit,
+            @Value("${chipsupply.login.ip-attempt-limit:20}") int ipLimit,
             @Value("${chipsupply.login.window-seconds:900}") long windowSeconds) {
         if (accountLimit < 1 || ipLimit < 1 || windowSeconds < 1) {
-            throw new IllegalArgumentException("Login failure limits must be positive");
+            throw new IllegalArgumentException("Login attempt limits must be positive");
         }
         this.redis = redis;
         this.accountLimit = accountLimit;
@@ -36,17 +45,12 @@ public class LoginAttemptService {
         this.window = Duration.ofSeconds(windowSeconds);
     }
 
-    public void checkAllowed(String username, String remoteAddress) {
-        long accountFailures = count(accountKey(username), localKey("account", username));
-        long ipFailures = count(ipKey(remoteAddress), localKey("ip", remoteAddress));
-        if (accountFailures >= accountLimit || ipFailures >= ipLimit) {
+    public void reserveAttempt(String username, String remoteAddress) {
+        long accountAttempts = reserve(accountKey(username), localKey("account", username));
+        long ipAttempts = reserve(ipKey(remoteAddress), localKey("ip", remoteAddress));
+        if (accountAttempts > accountLimit || ipAttempts > ipLimit) {
             throw new LoginRateLimitExceeded(window.toSeconds());
         }
-    }
-
-    public void recordFailure(String username, String remoteAddress) {
-        incrementOrFallback(accountKey(username), localKey("account", username));
-        incrementOrFallback(ipKey(remoteAddress), localKey("ip", remoteAddress));
     }
 
     public void recordSuccess(String username) {
@@ -54,59 +58,47 @@ public class LoginAttemptService {
         try {
             redis.delete(key);
         } catch (Exception ignored) {
-            // Local counters still need to be cleared even when Redis is unavailable.
+            // The local counter is cleared below even when Redis is unavailable.
         }
         local.remove(localKey("account", username));
     }
 
-    private long count(String redisKey, String localKey) {
+    private long reserve(String redisKey, String localKey) {
+        long localAttempts = incrementLocal(localKey);
+        long sharedAttempts = 0;
         try {
-            String value = redis.opsForValue().get(redisKey);
-            return value == null ? 0 : Long.parseLong(value);
-        } catch (Exception exception) {
-            return currentLocal(localKey);
+            Long count = redis.execute(
+                    INCREMENT_WITH_TTL, List.of(redisKey), Long.toString(window.toSeconds())
+            );
+            sharedAttempts = count == null ? 0 : count;
+        } catch (Exception ignored) {
+            // Local counters keep the instance protected while Redis is unavailable.
         }
+        return Math.max(localAttempts, sharedAttempts);
     }
 
-    private void incrementOrFallback(String redisKey, String localKey) {
-        try {
-            increment(redisKey);
-        } catch (Exception exception) {
-            incrementLocal(localKey);
-        }
-    }
-    private void increment(String key) {
-        Long current = redis.opsForValue().increment(key);
-        if (current != null && current == 1) {
-            redis.expire(key, window);
-        }
+    private long incrementLocal(String key) {
+        evictExpiredLocal();
+        long now = Instant.now().getEpochSecond();
+        return local.compute(key, (ignored, value) -> value == null || value.expiresAt <= now
+                ? new LocalWindow(1, now + window.toSeconds())
+                : new LocalWindow(value.count + 1, value.expiresAt)).count;
     }
 
-    private long currentLocal(String key) {
-        LocalWindow value = local.get(key);
-        if (value == null || value.expiresAt <= Instant.now().getEpochSecond()) {
-            local.remove(key, value);
-            return 0;
-        }
-        return value.count;
-    }
-
-    private void incrementLocal(String key) {
-        if (local.size() > 10000) {
-            local.clear();
+    private void evictExpiredLocal() {
+        if (local.size() <= 10000) {
+            return;
         }
         long now = Instant.now().getEpochSecond();
-        local.compute(key, (ignored, value) -> value == null || value.expiresAt <= now
-                ? new LocalWindow(1, now + window.toSeconds())
-                : new LocalWindow(value.count + 1, value.expiresAt));
+        local.entrySet().removeIf(entry -> entry.getValue().expiresAt <= now);
     }
 
     private static String accountKey(String username) {
-        return "chipsupply:auth:fail:account:" + digest(username);
+        return "chipsupply:auth:attempt:account:" + digest(username);
     }
 
     private static String ipKey(String remoteAddress) {
-        return "chipsupply:auth:fail:ip:" + digest(remoteAddress);
+        return "chipsupply:auth:attempt:ip:" + digest(remoteAddress);
     }
 
     private static String localKey(String kind, String value) {

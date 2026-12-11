@@ -17,6 +17,11 @@ import org.springframework.web.servlet.config.annotation.CorsRegistry;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,12 +37,13 @@ class SecurityBoundaryTest {
     @Test
     void corsRequiresExplicitTrustedOriginsAndNeverAllowsCredentials() {
         InspectableCorsRegistry registry = new InspectableCorsRegistry();
-        new WebMvcConfig("https://console.example.test").addCorsMappings(registry);
+        new WebMvcConfig("https://console.example.test/").addCorsMappings(registry);
         CorsConfiguration config = registry.configurations().get("/**");
 
         assertEquals(List.of("https://console.example.test"), config.getAllowedOrigins());
         assertFalse(Boolean.TRUE.equals(config.getAllowCredentials()));
         assertTrue(config.getAllowedHeaders().contains("Authorization"));
+        assertTrue(config.getAllowedHeaders().contains("X-Request-Id"));
     }
 
     @Test
@@ -50,38 +56,68 @@ class SecurityBoundaryTest {
     }
 
     @Test
-    void failedLoginsBlockAccountBeforeTheNextAttempt() {
+    void attemptsBlockAccountAfterTheConfiguredLimit() {
         LoginAttemptService attempts = fallbackService(5, 20, 900);
-        assertDoesNotThrow(() -> attempts.checkAllowed("alice", "127.0.0.1"));
         for (int index = 0; index < 5; index++) {
-            attempts.recordFailure("alice", "127.0.0.1");
+            assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
         }
         assertThrows(LoginAttemptService.LoginRateLimitExceeded.class,
-                () -> attempts.checkAllowed("alice", "127.0.0.1"));
+                () -> attempts.reserveAttempt("alice", "127.0.0.1"));
     }
 
     @Test
-    void repeatedFailuresBlockTheSourceIpAcrossDifferentAccounts() {
+    void attemptsBlockTheSourceIpAcrossDifferentAccounts() {
         LoginAttemptService attempts = fallbackService(100, 20, 900);
         for (int index = 0; index < 20; index++) {
-            attempts.recordFailure("user-" + index, "10.0.0.8");
+            int current = index;
+            assertDoesNotThrow(() -> attempts.reserveAttempt("user-" + current, "10.0.0.8"));
         }
         assertThrows(LoginAttemptService.LoginRateLimitExceeded.class,
-                () -> attempts.checkAllowed("another-user", "10.0.0.8"));
+                () -> attempts.reserveAttempt("another-user", "10.0.0.8"));
     }
 
     @Test
-    void successfulLoginClearsOnlyTheAccountFailureWindow() {
+    void successfulLoginClearsOnlyTheAccountAttemptWindow() {
         LoginAttemptService attempts = fallbackService(5, 20, 900);
         for (int index = 0; index < 4; index++) {
-            attempts.recordFailure("alice", "127.0.0.1");
+            assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
         }
-        assertDoesNotThrow(() -> attempts.checkAllowed("alice", "127.0.0.1"));
         attempts.recordSuccess("alice");
-        assertDoesNotThrow(() -> attempts.checkAllowed("alice", "127.0.0.1"));
+        for (int index = 0; index < 5; index++) {
+            assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
+        }
     }
 
-@Test
+    @Test
+    void concurrentAttemptsCannotBypassTheAccountLimit() throws Exception {
+        LoginAttemptService attempts = fallbackService(5, 100, 900);
+        ExecutorService pool = Executors.newFixedThreadPool(12);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger allowed = new AtomicInteger();
+        AtomicInteger rejected = new AtomicInteger();
+        try {
+            for (int index = 0; index < 20; index++) {
+                pool.submit(() -> {
+                    start.await();
+                    try {
+                        attempts.reserveAttempt("alice", "127.0.0.1");
+                        allowed.incrementAndGet();
+                    } catch (LoginAttemptService.LoginRateLimitExceeded exception) {
+                        rejected.incrementAndGet();
+                    }
+                    return null;
+                });
+            }
+            start.countDown();
+        } finally {
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        assertEquals(5, allowed.get());
+        assertEquals(15, rejected.get());
+    }
+
+    @Test
     void rateLimitedLoginReturnsRetryAfterWithoutCheckingCredentials() {
         UserService users = mock(UserService.class);
         PasswordEncoder passwords = mock(PasswordEncoder.class);
@@ -95,7 +131,7 @@ class SecurityBoundaryTest {
         login.setUsername("alice");
         login.setPassword("wrong");
         doThrow(new LoginAttemptService.LoginRateLimitExceeded(900))
-                .when(attempts).checkAllowed("alice", "127.0.0.1");
+                .when(attempts).reserveAttempt("alice", "127.0.0.1");
 
         var result = new AuthController(users, passwords, jwt, audit, attempts).login(login, request, response);
 
@@ -110,7 +146,8 @@ class SecurityBoundaryTest {
     }
     private static LoginAttemptService fallbackService(int accountLimit, int ipLimit, long windowSeconds) {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        when(redis.opsForValue()).thenThrow(new IllegalStateException("redis unavailable"));
+        when(redis.execute(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.anyString())).thenThrow(new IllegalStateException("redis unavailable"));
         when(redis.delete(org.mockito.ArgumentMatchers.anyString()))
                 .thenThrow(new IllegalStateException("redis unavailable"));
         return new LoginAttemptService(redis, accountLimit, ipLimit, windowSeconds);

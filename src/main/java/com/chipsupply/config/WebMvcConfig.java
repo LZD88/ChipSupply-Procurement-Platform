@@ -21,6 +21,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
         this.allowedOrigins = Arrays.stream(configuredOrigins.split(","))
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
+                .map(WebMvcConfig::normalizeOrigin)
                 .distinct()
                 .toList();
         if (allowedOrigins.stream().anyMatch(origin -> origin.contains("*"))) {
@@ -37,10 +38,16 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addMapping("/**")
                 .allowedOrigins(allowedOrigins.toArray(String[]::new))
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
-                .allowedHeaders("Authorization", "Content-Type", "X-Requested-With", "Idempotency-Key", "X-Trace-Id", "traceparent")
-                .exposedHeaders("X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After")
+                .allowedHeaders("Authorization", "Content-Type", "X-Requested-With", "Idempotency-Key", "X-Request-Id", "X-Trace-Id", "traceparent")
+                .exposedHeaders("X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After")
                 .allowCredentials(false)
                 .maxAge(3600);
+    }
+
+    private static String normalizeOrigin(String origin) {
+        String normalized = origin.endsWith("/") ? origin.substring(0, origin.length() - 1) : origin;
+        validateOrigin(normalized);
+        return normalized;
     }
 
     private static void validateOrigin(String origin) {

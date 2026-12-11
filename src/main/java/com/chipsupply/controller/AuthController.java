@@ -38,7 +38,7 @@ public class AuthController {
             @Valid @RequestBody LoginRequest login, HttpServletRequest request, HttpServletResponse response) {
         String remoteAddress = request.getRemoteAddr();
         try {
-            loginAttempts.checkAllowed(login.getUsername(), remoteAddress);
+            loginAttempts.reserveAttempt(login.getUsername(), remoteAddress);
         } catch (LoginAttemptService.LoginRateLimitExceeded exception) {
             auditService.recordLogin(login.getUsername(), null, null, "FAILURE", "登录尝试过于频繁", request);
             response.setHeader("Retry-After", Long.toString(exception.retryAfterSeconds()));
@@ -48,7 +48,6 @@ public class AuthController {
         User user = userService.getUserByUsername(login.getUsername());
         if (user == null || user.getStatus() == null || user.getStatus() != 1
                 || !passwordEncoder.matches(login.getPassword(), user.getPassword())) {
-            loginAttempts.recordFailure(login.getUsername(), remoteAddress);
             auditService.recordLogin(login.getUsername(), null, null, "FAILURE", "账号、密码或状态校验失败", request);
             return ResponseEntity.status(401).body(Result.error(ResultCode.UNAUTHORIZED, "用户名或密码错误"));
         }
