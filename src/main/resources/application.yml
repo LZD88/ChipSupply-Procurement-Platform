@@ -1,5 +1,7 @@
 server:
   port: ${SERVER_PORT:8082}
+  # 仅在直连地址属于受信代理时采用 X-Forwarded-For，避免客户端自行伪造来源 IP。
+  forward-headers-strategy: native
   servlet:
     context-path: /
 
@@ -138,6 +140,14 @@ chipsupply:
     legacy-max-items: ${CHIP_ANALYTICS_LEGACY_MAX_ITEMS:1000}
   rate-limit:
     order-create-per-minute: ${CHIP_ORDER_RATE_LIMIT:30}
+  cors:
+    # 非空时必须包含平台自身 Origin，否则同源写请求也会被 CORS 拒绝。
+    allowed-origins: ${CHIP_CORS_ALLOWED_ORIGINS:}
+  login:
+    account-attempt-limit: ${CHIP_LOGIN_ACCOUNT_ATTEMPT_LIMIT:5}
+    # 同一 NAT/反向代理出口的多个用户共享该额度，多用户出口应调高。
+    ip-attempt-limit: ${CHIP_LOGIN_IP_ATTEMPT_LIMIT:20}
+    window-seconds: ${CHIP_LOGIN_ATTEMPT_WINDOW_SECONDS:900}
 
 management:
   health:

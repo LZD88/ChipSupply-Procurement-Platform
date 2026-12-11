@@ -36,6 +36,11 @@ public enum ResultCode {
     NOT_FOUND(404, "资源不存在"),
 
     /**
+     * 请求过于频繁
+     */
+    TOO_MANY_REQUESTS(429, "请求过于频繁"),
+
+    /**
      * 服务器内部错误
      */
     SERVER_ERROR(500, "服务器内部错误"),

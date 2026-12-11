@@ -42,6 +42,8 @@ jobs:
           node-version: '22'
       - name: Install isolated test driver
         run: python -m pip install pymysql python-dotenv
+      - name: Verify Maven retry wrapper
+        run: python -m unittest discover -s scripts -p 'test_run_maven.py'
       - name: Verify native portal JavaScript
         run: |
           node --check chip-portal/portal.js
@@ -51,4 +53,4 @@ jobs:
       - name: Run unit and isolated MySQL integration tests
         run: python scripts/run_mysql_tests.py
       - name: Build application
-        run: mvn -B package -DskipTests
+        run: python scripts/run_maven.py -B package -DskipTests

@@ -6,13 +6,12 @@ Only the random schema created by this invocation is removed.
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 from uuid import uuid4
 
 import pymysql
 from dotenv import dotenv_values
+from run_maven import run_maven
 
 def main():
     root = Path(__file__).resolve().parents[1]
@@ -37,9 +36,7 @@ def main():
         if '--benchmark' in arguments:
             arguments.remove('--benchmark')
             env['CHIP_ANALYTICS_BENCHMARK']='true'
-        maven = os.getenv('MAVEN_BIN') or shutil.which('mvn') or 'D:/codex/tools/apache-maven-3.9.11/bin/mvn.cmd'
-        result = subprocess.run([maven, '-q', 'test', *arguments], cwd=root, env=env)
-        return result.returncode
+        return run_maven(['-q', 'test', *arguments], cwd=root, env=env)
     finally:
         with connection.cursor() as cursor:
             cursor.execute(f'DROP DATABASE IF EXISTS `{schema}`')

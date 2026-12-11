@@ -71,17 +71,12 @@ public class AuditService {
         entry.setRequestPath(limit(request.getRequestURI(), 500));
         String requestId = request.getHeader("X-Request-Id");
         entry.setRequestId(StringUtils.hasText(requestId) ? limit(requestId, 64) : UUID.randomUUID().toString());
-        entry.setIpAddress(limit(clientIp(request), 64));
+        entry.setIpAddress(limit(request.getRemoteAddr(), 64));
         entry.setUserAgent(limit(request.getHeader("User-Agent"), 500));
         entry.setCreatedAt(LocalDateTime.now());
         return entry;
     }
 
-    private String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) return forwarded.split(",")[0].trim();
-        return request.getRemoteAddr();
-    }
 
     /** 审计摘要禁止持久化密码、Token、Authorization 与 API Key。 */
     public String sanitize(String value) {
