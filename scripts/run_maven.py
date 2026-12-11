@@ -12,8 +12,8 @@ import time
 
 
 TRANSIENT = re.compile(
-    r"(?:status code: (?:429|500|502|503|504)|too many requests|"
-    r"could not transfer artifact|connection reset|connection timed out|"
+    r"(?:status code:?\s*(?:429|500|502|503|504)|too many requests|"
+    r"connection reset|connection timed out|network is unreachable|unknown host|"
     r"read timed out|temporary failure in name resolution|remote end hung up)",
     re.IGNORECASE,
 )
@@ -27,8 +27,11 @@ def run_maven(arguments: list[str], *, env: dict[str, str] | None = None,
               cwd: Path | None = None, attempts: int = 3) -> int:
     if attempts < 1:
         raise ValueError("attempts must be positive")
-    command = [maven_executable(), *arguments]
+    executable = maven_executable()
     for attempt in range(1, attempts + 1):
+        command = [executable, *arguments]
+        if attempt > 1 and "-U" not in arguments and "--update-snapshots" not in arguments:
+            command.insert(1, "-U")
         transient = False
         process = subprocess.Popen(
             command, cwd=cwd, env=env, text=True, errors="replace", bufsize=1,
