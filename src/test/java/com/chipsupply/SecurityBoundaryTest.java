@@ -37,13 +37,16 @@ class SecurityBoundaryTest {
     @Test
     void corsRequiresExplicitTrustedOriginsAndNeverAllowsCredentials() {
         InspectableCorsRegistry registry = new InspectableCorsRegistry();
-        new WebMvcConfig("https://console.example.test/").addCorsMappings(registry);
+        new WebMvcConfig("https://console.example.test:443/").addCorsMappings(registry);
         CorsConfiguration config = registry.configurations().get("/**");
 
         assertEquals(List.of("https://console.example.test"), config.getAllowedOrigins());
         assertFalse(Boolean.TRUE.equals(config.getAllowCredentials()));
         assertTrue(config.getAllowedHeaders().contains("Authorization"));
         assertTrue(config.getAllowedHeaders().contains("X-Request-Id"));
+        assertTrue(config.getExposedHeaders().contains("X-Trace-Id"));
+        assertTrue(config.getExposedHeaders().contains("Idempotency-Replayed"));
+        assertTrue(config.getExposedHeaders().contains("X-ERP-Audit-Ref"));
     }
 
     @Test
@@ -82,14 +85,14 @@ class SecurityBoundaryTest {
         for (int index = 0; index < 4; index++) {
             assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
         }
-        attempts.recordSuccess("alice", "127.0.0.1");
+        attempts.recordSuccess("alice");
         for (int index = 0; index < 5; index++) {
             assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
         }
     }
 
     @Test
-    void successfulLoginResetsTheSharedSourceIpWindow() {
+    void successfulLoginDoesNotResetTheSharedSourceIpWindow() {
         LoginAttemptService attempts = fallbackService(100, 20, 900);
         for (int index = 0; index < 20; index++) {
             int current = index;
@@ -98,9 +101,36 @@ class SecurityBoundaryTest {
         assertThrows(LoginAttemptService.LoginRateLimitExceeded.class,
                 () -> attempts.reserveAttempt("blocked-user", "10.0.0.8"));
 
-        attempts.recordSuccess("user-0", "10.0.0.8");
+        attempts.recordSuccess("user-0");
 
-        assertDoesNotThrow(() -> attempts.reserveAttempt("next-user", "10.0.0.8"));
+        assertThrows(LoginAttemptService.LoginRateLimitExceeded.class,
+                () -> attempts.reserveAttempt("next-user", "10.0.0.8"));
+    }
+
+    @Test
+    void sharedCountersBecomeAuthoritativeWhenRedisRecovers() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.anyString()))
+                .thenThrow(new IllegalStateException("redis unavailable"))
+                .thenReturn(1L);
+        LoginAttemptService attempts = new LoginAttemptService(redis, 1, 100, 900);
+
+        assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
+        assertDoesNotThrow(() -> attempts.reserveAttempt("alice", "127.0.0.1"));
+    }
+
+    @Test
+    void localFallbackKeepsNewIdentitiesIsolatedAtCapacity() {
+        LoginAttemptService attempts = fallbackService(5, 100_000, 900);
+        for (int index = 0; index < 5_000; index++) {
+            int current = index;
+            attempts.reserveAttempt("seed-user-" + current, "seed-ip-" + current);
+        }
+        for (int index = 0; index < 25; index++) {
+            int current = index;
+            attempts.reserveAttempt("fresh-user-" + current, "fresh-ip-" + current);
+        }
     }
 
     @Test

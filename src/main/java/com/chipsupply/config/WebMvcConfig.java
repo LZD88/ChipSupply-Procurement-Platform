@@ -41,7 +41,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .allowedOrigins(allowedOrigins.toArray(String[]::new))
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
                 .allowedHeaders("Authorization", "Content-Type", "X-Requested-With", "Idempotency-Key", "X-Request-Id", "X-Trace-Id", "traceparent")
-                .exposedHeaders("X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After")
+                .exposedHeaders("X-Request-Id", "X-Trace-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After", "Idempotency-Replayed", "X-ERP-Audit-Ref")
                 .allowCredentials(false)
                 .maxAge(3600);
     }
@@ -50,6 +50,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
         String normalized = origin;
         while (normalized.endsWith("/")) {
             normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        String defaultPort = normalized.regionMatches(true, 0, "https://", 0, 8) ? ":443" : ":80";
+        if (normalized.endsWith(defaultPort)) {
+            normalized = normalized.substring(0, normalized.length() - defaultPort.length());
         }
         return normalized;
     }
@@ -63,7 +67,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
         }
         if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
                 || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null
-                || uri.getFragment() != null || !(uri.getPath() == null || uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
+                || uri.getFragment() != null || !(uri.getPath() == null || uri.getPath().isEmpty())) {
             throw new IllegalArgumentException("CORS origin must be an HTTP(S) origin without path or credentials: " + origin);
         }
     }

@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Atomically reserves login attempts by account and source IP before password verification. */
 @Service
 public class LoginAttemptService {
+    private static final int LOCAL_WINDOW_LIMIT = 10_000;
     private static final DefaultRedisScript<Long> INCREMENT_WITH_TTL = new DefaultRedisScript<>(
             "local count = redis.call('INCR', KEYS[1]) "
                     + "if count == 1 or redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
@@ -47,32 +48,30 @@ public class LoginAttemptService {
 
     public void reserveAttempt(String username, String remoteAddress) {
         long accountAttempts = reserve(accountKey(username), localKey("account", username));
-        if (accountAttempts > accountLimit) {
-            throw new LoginRateLimitExceeded(window.toSeconds());
-        }
         long ipAttempts = reserve(ipKey(remoteAddress), localKey("ip", remoteAddress));
-        if (ipAttempts > ipLimit) {
+        if (accountAttempts > accountLimit || ipAttempts > ipLimit) {
             throw new LoginRateLimitExceeded(window.toSeconds());
         }
     }
 
-    public void recordSuccess(String username, String remoteAddress) {
+    public void recordSuccess(String username) {
+        // Only clear the account window; the shared source-IP window must not be resettable by one valid login.
         deleteCounter(accountKey(username), localKey("account", username));
-        deleteCounter(ipKey(remoteAddress), localKey("ip", remoteAddress));
     }
 
     private long reserve(String redisKey, String localKey) {
-        long localAttempts = incrementLocal(localKey);
-        long sharedAttempts = 0;
         try {
             Long count = redis.execute(
                     INCREMENT_WITH_TTL, List.of(redisKey), Long.toString(window.toSeconds())
             );
-            sharedAttempts = count == null ? 0 : count;
+            if (count != null) {
+                local.remove(localKey);
+                return count;
+            }
         } catch (Exception ignored) {
-            // Local counters keep the instance protected while Redis is unavailable.
+            // Local counters keep the instance protected only while Redis is unavailable.
         }
-        return Math.max(localAttempts, sharedAttempts);
+        return incrementLocal(localKey);
     }
 
     private void deleteCounter(String redisKey, String localKey) {
@@ -86,19 +85,35 @@ public class LoginAttemptService {
 
     private long incrementLocal(String key) {
         evictExpiredLocal();
-        String boundedKey = local.size() < 10000 || local.containsKey(key) ? key : "overflow";
+        if (local.size() >= LOCAL_WINDOW_LIMIT && !local.containsKey(key)) {
+            evictOldestLocalWindow();
+        }
         long now = Instant.now().getEpochSecond();
-        return local.compute(boundedKey, (ignored, value) -> value == null || value.expiresAt <= now
+        return local.compute(key, (ignored, value) -> value == null || value.expiresAt <= now
                 ? new LocalWindow(1, now + window.toSeconds())
                 : new LocalWindow(value.count + 1, value.expiresAt)).count;
     }
 
     private void evictExpiredLocal() {
-        if (local.size() < 10000) {
+        if (local.size() < LOCAL_WINDOW_LIMIT) {
             return;
         }
         long now = Instant.now().getEpochSecond();
         local.entrySet().removeIf(entry -> entry.getValue().expiresAt <= now);
+    }
+
+    private void evictOldestLocalWindow() {
+        String oldestKey = null;
+        long oldestExpiry = Long.MAX_VALUE;
+        for (var entry : local.entrySet()) {
+            if (entry.getValue().expiresAt < oldestExpiry) {
+                oldestExpiry = entry.getValue().expiresAt;
+                oldestKey = entry.getKey();
+            }
+        }
+        if (oldestKey != null) {
+            local.remove(oldestKey);
+        }
     }
 
     private static String accountKey(String username) {

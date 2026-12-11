@@ -42,7 +42,7 @@ public class AuthController {
         } catch (LoginAttemptService.LoginRateLimitExceeded exception) {
             auditService.recordLogin(login.getUsername(), null, null, "FAILURE", "登录尝试过于频繁", request);
             response.setHeader("Retry-After", Long.toString(exception.retryAfterSeconds()));
-            return ResponseEntity.status(429)
+            return ResponseEntity.status(ResultCode.TOO_MANY_REQUESTS.getCode())
                     .body(Result.error(ResultCode.TOO_MANY_REQUESTS, "登录尝试过于频繁，请稍后重试"));
         }
         User user = userService.getUserByUsername(login.getUsername());
@@ -51,7 +51,7 @@ public class AuthController {
             auditService.recordLogin(login.getUsername(), null, null, "FAILURE", "账号、密码或状态校验失败", request);
             return ResponseEntity.status(401).body(Result.error(ResultCode.UNAUTHORIZED, "用户名或密码错误"));
         }
-        loginAttempts.recordSuccess(login.getUsername(), remoteAddress);
+        loginAttempts.recordSuccess(login.getUsername());
         String token = jwtService.createToken(user);
         auditService.recordLogin(user.getUsername(), user.getId(), user.getRole(), "SUCCESS", "登录成功", request);
         return ResponseEntity.ok(Result.success(new LoginResponse(token, "Bearer", jwtService.getExpirationSeconds(),
