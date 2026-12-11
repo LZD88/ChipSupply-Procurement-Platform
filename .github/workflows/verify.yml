@@ -51,4 +51,4 @@ jobs:
       - name: Run unit and isolated MySQL integration tests
         run: python scripts/run_mysql_tests.py
       - name: Build application
-        run: mvn -B package -DskipTests
+        run: python scripts/run_maven.py -B package -DskipTests
