@@ -29,7 +29,6 @@ import java.util.stream.Collectors;
  */
 @Service
 public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory> implements InventoryService {
-    private static final String UNVERIFIED_LOCATION = "待核实库位";
     private static final String LOCATION_FILTER = """
             (EXISTS (SELECT 1 FROM inventory_location l WHERE l.part_id=inventory.part_id
                 AND l.current_quantity>0 AND l.warehouse_location LIKE {0})
@@ -63,7 +62,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean inbound(Long partId, Integer quantity, String warehouseLocation) {
-        if (partId == null || quantity == null || quantity <= 0) {
+        if (partId == null || quantity == null || quantity <= 0 || !StringUtils.hasText(warehouseLocation)) {
             return false;
         }
 
@@ -74,7 +73,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
         }
 
         int safetyStock = part.getStockWarningValue() != null ? part.getStockWarningValue() : 100;
-        String location = StringUtils.hasText(warehouseLocation) ? warehouseLocation.strip() : UNVERIFIED_LOCATION;
+        String location = warehouseLocation.strip();
         validateLocation(location);
         boolean success = hotData.withInventoryLock(partId, () -> {
             if (baseMapper.atomicInbound(partId, quantity, safetyStock) == 0) return false;

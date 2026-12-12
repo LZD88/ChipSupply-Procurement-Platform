@@ -30,6 +30,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -286,8 +287,10 @@ public class PurchaseOrderController {
     @Auditable(action = "ORDER_STATUS_TRANSITION", resourceType = "PURCHASE_ORDER")
     public Result<Void> updateStatus(
             @Parameter(description = "订单ID") @PathVariable Long id,
-            @Parameter(description = "新状态") @RequestParam Integer status) {
-        boolean success = purchaseOrderService.updateOrderStatus(id, status);
+            @Parameter(description = "新状态") @RequestParam Integer status,
+            @Parameter(description = "整单入库库位；流转到已入库时必填") @RequestParam(required = false)
+            @Size(max = 100) String warehouseLocation) {
+        boolean success = purchaseOrderService.updateOrderStatus(id, status, warehouseLocation);
         if (!success) {
             return Result.error(ResultCode.DATA_NOT_EXISTS);
         }

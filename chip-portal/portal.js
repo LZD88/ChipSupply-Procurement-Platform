@@ -272,9 +272,16 @@ async function orderDetails(id) {
   const receiptAction = showProgress
     ? `<div class="form-actions"><button class="${Number(o.status) === 3 && hasRole('admin','warehouse') ? 'primary' : 'secondary'}" id="open-receipt-batches" type="button">${Number(o.status) === 3 && hasRole('admin','warehouse') ? '登记分批收货' : '查看收货记录'} →</button></div>`
     : '';
-  const statusForm=transitions.length?`<form id="status-form"><div class="form-grid"><label>流转至下一状态<select name="status">${transitions.map(s=>`<option value="${s.code}">${escapeHtml(s.description)}</option>`).join('')}</select></label></div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">流转到“已入库”时，订单明细会在同一事务中自动增加库存。</small><button class="primary" type="submit">确认流转</button></div></form>`:'<p class="notice section-gap">当前状态没有可执行的下一步，或你的角色只有查看权限。</p>';
+  const statusForm=transitions.length?`<form id="status-form"><div class="form-grid"><label>流转至下一状态<select name="status">${transitions.map(s=>`<option value="${s.code}">${escapeHtml(s.description)}</option>`).join('')}</select></label>${transitions.some(s=>Number(s.code)===4)?'<label data-inbound-location hidden>入库库位<input name="warehouseLocation" maxlength="100" placeholder="例如：A-01-03"></label>':''}</div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">流转到“已入库”时必须填写库位，订单明细会在同一事务中自动增加库存。</small><button class="primary" type="submit">确认流转</button></div></form>`:'<p class="notice section-gap">当前状态没有可执行的下一步，或你的角色只有查看权限。</p>';
   modal('采购单 '+o.orderNumber,`<div class="form-actions">${pill(o.status)}<strong>${money(o.totalAmount)}</strong></div>${table(['物料','数量','单价','小计'],(o.orderDetail||[]).map(d=>`<tr><td>${partLabel(d.partDetail)}</td><td>${num(d.quantity)} 片</td><td>${money(d.unitPrice)}</td><td>${money(d.subtotal)}</td></tr>`))}<dl class="spec-list"><div><dt>预计交货</dt><dd>${escapeHtml(o.expectedDeliveryDate||'未设置')}</dd></div><div><dt>备注</dt><dd>${escapeHtml(o.remark||'无')}</dd></div></dl>${receiptAction}${transitions.length || !receiptAction ? statusForm : ''}`);
-  if($('#status-form'))formTask($('#status-form'),f=>api('/orders/update-status/'+id+'?status='+f.get('status'),{method:'PATCH'}));
+  if($('#status-form')){
+    const statusSelect=$('#status-form [name=status]'), locationInput=$('#status-form [name=warehouseLocation]'), locationLabel=$('[data-inbound-location]');
+    if(locationInput&&locationLabel){
+      const syncLocation=()=>{const required=statusSelect.value==='4';locationLabel.hidden=!required;locationInput.required=required;locationInput.disabled=!required;if(!required)locationInput.value='';};
+      statusSelect.onchange=syncLocation;syncLocation();
+    }
+    formTask($('#status-form'),f=>api('/orders/update-status/'+id+'?'+params({status:f.get('status'),warehouseLocation:f.get('warehouseLocation')}),{method:'PATCH'}));
+  }
   if ($('#open-receipt-batches')) $('#open-receipt-batches').onclick = () => run(() => openReceiptBatches(id));
 }
 
@@ -393,7 +400,7 @@ async function stockForm(id, mode) {
     return;
   }
   const locationField=inbound
-    ? '<label>仓储位置<input name="warehouseLocation" maxlength="100" placeholder="留空记入待核实库位"></label>'
+    ? '<label>仓储库位<input name="warehouseLocation" maxlength="100" required placeholder="例如：A-01-03"></label>'
     : `<label>出库库位<select name="warehouseLocation" required><option value="">请选择库位</option>${locations.map(location=>`<option value="${escapeHtml(location.warehouseLocation)}">${escapeHtml(location.warehouseLocation)} · ${num(location.quantity)} 片</option>`).join('')}</select></label>`;
   modal((inbound?'芯片入库':'芯片出库')+' · '+part.name,`
     <form id="stock-form">

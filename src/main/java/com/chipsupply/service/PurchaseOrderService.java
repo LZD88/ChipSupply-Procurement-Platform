@@ -43,7 +43,7 @@ public interface PurchaseOrderService extends IService<PurchaseOrder> {
      * @param status 新状态
      * @return 是否成功
      */
-    boolean updateOrderStatus(Long id, Integer status);
+    boolean updateOrderStatus(Long id, Integer status, String warehouseLocation);
 
     List<OrderStatusEnum> getAllowedTransitions(Long id);
 

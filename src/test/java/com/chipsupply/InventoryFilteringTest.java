@@ -19,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class InventoryFilteringTest {
@@ -65,5 +66,12 @@ class InventoryFilteringTest {
         InOrder calls = inOrder(partMapper, inventoryMapper);
         calls.verify(partMapper).selectList(any(Wrapper.class));
         calls.verify(inventoryMapper).selectPage(any(Page.class), any(Wrapper.class));
+    }
+
+    @Test
+    void inboundRequiresWarehouseLocationBeforeTouchingStorage() {
+        assertThat(service.inbound(23L, 5, "   ")).isFalse();
+        assertThat(service.inbound(23L, 5, null)).isFalse();
+        verifyNoInteractions(partMapper, inventoryMapper);
     }
 }

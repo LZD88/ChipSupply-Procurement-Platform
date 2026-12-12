@@ -1,6 +1,7 @@
 package com.chipsupply;
 
 import com.chipsupply.common.exception.DocumentConflictException;
+import com.chipsupply.common.exception.BusinessException;
 import com.chipsupply.common.exception.GlobalExceptionHandler;
 import com.chipsupply.config.MyBatisPlusConfig;
 import com.chipsupply.controller.PurchaseOrderController;
@@ -96,7 +97,7 @@ class DocumentConsistencyMysqlTest {
     @Test void approvalBeforeEditRejectsStaleContent() throws Exception {
         var pool=Executors.newFixedThreadPool(2); var holding=new CountDownLatch(1); var release=new CountDownLatch(1);
         try {
-            Future<?> approve=pool.submit(() -> new TransactionTemplate(transactions).execute(s -> { orders.updateOrderStatus(1L,2); holding.countDown(); await(release); return null; }));
+            Future<?> approve=pool.submit(() -> new TransactionTemplate(transactions).execute(s -> { orders.updateOrderStatus(1L,2,null); holding.countDown(); await(release); return null; }));
             assertTrue(holding.await(5,TimeUnit.SECONDS));
             Future<?> edit=pool.submit(() -> orders.updateById(edit()));
             Thread.sleep(150); assertFalse(edit.isDone()); release.countDown(); approve.get(5,TimeUnit.SECONDS);
@@ -109,7 +110,7 @@ class DocumentConsistencyMysqlTest {
         try {
             Future<?> edit=pool.submit(() -> new TransactionTemplate(transactions).execute(s -> { orders.updateById(edit()); holding.countDown(); await(release); return null; }));
             assertTrue(holding.await(5,TimeUnit.SECONDS));
-            Future<?> approve=pool.submit(() -> orders.updateOrderStatus(1L,2));
+            Future<?> approve=pool.submit(() -> orders.updateOrderStatus(1L,2,null));
             Thread.sleep(150); assertFalse(approve.isDone()); release.countDown(); edit.get(5,TimeUnit.SECONDS); approve.get(5,TimeUnit.SECONDS);
             assertEquals(2,status()); assertEquals(new BigDecimal("24.00"),jdbc.queryForObject("SELECT total_amount FROM purchase_order WHERE id=1",BigDecimal.class));
             assertEquals(12,jdbc.queryForObject("SELECT quantity FROM order_detail WHERE order_id=1",Integer.class));
@@ -133,12 +134,12 @@ class DocumentConsistencyMysqlTest {
     @Test void receiptMismatchFailsBeforePostingAndToleranceIsInclusive() {
         jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
         reconciliation.saveReceipt(1L,9,new BigDecimal("20.00"),"Receiver","A");
-        assertThrows(DocumentConflictException.class,()->orders.updateOrderStatus(1L,4));
+        assertThrows(DocumentConflictException.class,()->orders.updateOrderStatus(1L,4,"A"));
         assertEquals(3,status()); assertEquals(0,count("inventory"));
         reconciliation.saveReceipt(1L,10,new BigDecimal("21.01"),"Receiver","A");
-        assertThrows(DocumentConflictException.class,()->orders.updateOrderStatus(1L,4));
+        assertThrows(DocumentConflictException.class,()->orders.updateOrderStatus(1L,4,"A"));
         reconciliation.saveReceipt(1L,10,new BigDecimal("21.00"),"Receiver","A");
-        assertTrue(orders.updateOrderStatus(1L,4));
+        assertTrue(orders.updateOrderStatus(1L,4,"A"));
         assertThrows(DocumentConflictException.class,()->reconciliation.saveReceipt(1L,11,new BigDecimal("22.00"),"Receiver","A"));
         assertEquals(10,jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1",Integer.class));
     }
@@ -146,7 +147,7 @@ class DocumentConsistencyMysqlTest {
         jdbc.update("UPDATE purchase_order SET status=3 WHERE id=1");
         var pool=Executors.newFixedThreadPool(2); var start=new CountDownLatch(1);
         try {
-            var work=(Callable<Boolean>) () -> { await(start); try{return orders.updateOrderStatus(1L,4);}catch(DocumentConflictException e){return false;} };
+            var work=(Callable<Boolean>) () -> { await(start); try{return orders.updateOrderStatus(1L,4,"A");}catch(DocumentConflictException e){return false;} };
             var a=pool.submit(work);var b=pool.submit(work);start.countDown();assertNotEquals(a.get(10,TimeUnit.SECONDS),b.get(10,TimeUnit.SECONDS));
             assertEquals(4,status()); assertEquals(1,count("goods_receipt"));
             assertEquals(10,jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1",Integer.class));
@@ -156,7 +157,7 @@ class DocumentConsistencyMysqlTest {
         jdbc.update("UPDATE purchase_order SET status=3,total_amount=40.00 WHERE id=1");
         jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) VALUES(1,2,10,2.00)");
         failSecondPart.set(true);
-        assertThrows(IllegalStateException.class,()->orders.updateOrderStatus(1L,4));
+        assertThrows(IllegalStateException.class,()->orders.updateOrderStatus(1L,4,"A"));
         assertEquals(3,status()); assertEquals(0,count("inventory")); assertEquals(0,count("goods_receipt"));
         assertEquals(0,count("business_event")); assertEquals(0,count("outbox_event"));
     }
@@ -248,7 +249,7 @@ class DocumentConsistencyMysqlTest {
         assertQuantity(-10,dayRow(late,4),"projectedQuantity");
         assertQuantity(300,dayRow(late,15),"inboundQuantity");
 
-        orders.updateOrderStatus(1L,4);
+        orders.updateOrderStatus(1L,4,"A");
         Map<String,Object> stored=fixed.replenishmentPart(1L);
         assertQuantity(330,stored,"currentQuantity");
         assertQuantity(0,stored,"inTransitQuantity");
@@ -380,7 +381,7 @@ class DocumentConsistencyMysqlTest {
         assertEquals(events, count("business_event"));
         assertThrows(DocumentConflictException.class, () -> postReceiptBatch("GR-BATCH-1", receiptLine(detailId, 199)));
         assertThrows(DocumentConflictException.class, () -> postReceiptBatch("GR-EXCESS", receiptLine(detailId, 301)));
-        assertThrows(DocumentConflictException.class, () -> orders.updateOrderStatus(1L, 4));
+        assertThrows(DocumentConflictException.class, () -> orders.updateOrderStatus(1L, 4, "A"));
         assertThrows(DocumentConflictException.class, () -> reconciliation.saveReceipt(1L, 500, new BigDecimal("1000.00"), "Receiver", "A"));
         assertQuantity(230, analytics.replenishmentPart(1L), "currentQuantity");
         assertEquals(1, count("goods_receipt_batch"));
@@ -405,7 +406,7 @@ class DocumentConsistencyMysqlTest {
         jdbc.update("UPDATE purchase_order SET status=3 WHERE id IN (1,2)");
         assertEquals(5, postReceiptBatch("GR-DELETE-GUARD", receiptLine(receiptDetailId(1, 1), 5)).remainingQuantity());
         reconciliation.saveReceipt(2L, 10, new BigDecimal("20.00"), "Receiver", "A");
-        assertTrue(orders.updateOrderStatus(2L, 4));
+        assertTrue(orders.updateOrderStatus(2L, 4, "A"));
         reconciliation.saveInvoice(2L, "INV-DELETE-GUARD", 10, new BigDecimal("20.00"), null);
 
         var controller = new PurchaseOrderController(orders, detailMapper, partMapper,
@@ -442,8 +443,12 @@ class DocumentConsistencyMysqlTest {
                 () -> postReceiptBatch("GR-LEGACY-DUPLICATE", receiptLine(receiptDetailId(1, 1), 5)));
         assertEquals(0, count("inventory"));
         assertEquals(0, count("goods_receipt_batch"));
-        assertTrue(orders.updateOrderStatus(1L, 4));
+        assertThrows(BusinessException.class, () -> orders.updateOrderStatus(1L, 4, "   "));
+        assertEquals(0, count("inventory"));
+        assertTrue(orders.updateOrderStatus(1L, 4, "A"));
         assertEquals(10, jdbc.queryForObject("SELECT current_quantity FROM inventory WHERE part_id=1", Integer.class));
+        assertEquals("A", jdbc.queryForObject(
+                "SELECT warehouse_location FROM inventory_location WHERE part_id=1", String.class));
     }
 
     @Test void failureInSecondBatchLineRollsBackReceiptStockAndEvents() {
