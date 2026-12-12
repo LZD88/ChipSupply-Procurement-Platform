@@ -12,6 +12,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -23,27 +24,25 @@ public class AuditService {
     private static final Logger log = LoggerFactory.getLogger(AuditService.class);
     private final AuditLogMapper auditLogMapper;
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(String action, String resourceType, String resourceId, String result,
                        String detail, HttpServletRequest request) {
-        try {
-            AuditLog entry = baseEntry(request);
-            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-            if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user) {
-                entry.setActorId(user.id());
-                entry.setActorUsername(user.username());
-                entry.setActorRole(user.role());
-            }
-            entry.setAction(action);
-            entry.setResourceType(resourceType);
-            entry.setResourceId(resourceId);
-            entry.setResult(result);
-            entry.setDetailJson(sanitize(detail));
-            auditLogMapper.insert(entry);
-        } catch (Exception ex) {
-            // 审计失败不能遮蔽原始业务结果，但必须进入服务日志供告警处理。
-            log.error("写入审计日志失败 action={} resourceType={}", action, resourceType, ex);
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("审计写入必须与业务操作处于同一事务");
         }
+        AuditLog entry = baseEntry(request);
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user) {
+            entry.setActorId(user.id());
+            entry.setActorUsername(user.username());
+            entry.setActorRole(user.role());
+        }
+        entry.setAction(action);
+        entry.setResourceType(resourceType);
+        entry.setResourceId(resourceId);
+        entry.setResult(result);
+        entry.setDetailJson(sanitize(detail));
+        // 同一事务内写入；失败必须把业务写入一起回滚。
+        auditLogMapper.insert(entry);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
