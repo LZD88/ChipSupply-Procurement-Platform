@@ -179,7 +179,7 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public boolean updateOrderStatus(Long id, Integer status) {
+    public boolean updateOrderStatus(Long id, Integer status, String warehouseLocation) {
         if (id == null || status == null) return false;
         checkStatus(status);
         PurchaseOrder existing = baseMapper.lockById(id);
@@ -190,6 +190,10 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
             throw new com.chipsupply.common.exception.DocumentConflictException("ORDER_STATE_CONFLICT",
                     "不允许从“" + (current == null ? existing.getStatus() : current.getDescription())
                             + "”流转到“" + (target == null ? status : target.getDescription()) + "”");
+        }
+        String location = warehouseLocation == null ? null : warehouseLocation.strip();
+        if (target == OrderStatusEnum.STORED && (location == null || location.isEmpty())) {
+            throw new BusinessException("整单入库必须填写仓库库位");
         }
         if (target == OrderStatusEnum.STORED) {
             if (reconciliationService.hasBatchReceipts(id)) {
@@ -205,7 +209,7 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
                     new LambdaQueryWrapper<OrderDetail>().eq(OrderDetail::getOrderId, id));
             if (details.isEmpty()) throw new BusinessException("订单没有可入库明细");
             for (OrderDetail detail : details) {
-                if (!inventoryService.inbound(detail.getPartId(), detail.getQuantity(), null)) {
+                if (!inventoryService.inbound(detail.getPartId(), detail.getQuantity(), location)) {
                     throw new BusinessException("订单物料入库失败，事务已回滚");
                 }
             }

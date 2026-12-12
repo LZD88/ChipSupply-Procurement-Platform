@@ -14,6 +14,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import lombok.RequiredArgsConstructor;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -73,7 +75,7 @@ public class InventoryController {
     public Result<Void> inbound(
             @Parameter(description = "物料ID") @RequestParam Long partId,
             @Parameter(description = "入库数量") @RequestParam Integer quantity,
-            @Parameter(description = "仓库位置") @RequestParam(required = false) String warehouseLocation) {
+            @Parameter(description = "仓库库位") @RequestParam @NotBlank @Size(max = 100) String warehouseLocation) {
         boolean success = inventoryService.inbound(partId, quantity, warehouseLocation);
         if (!success) {
             return Result.error();

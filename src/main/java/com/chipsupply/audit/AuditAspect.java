@@ -1,12 +1,13 @@
 package com.chipsupply.audit;
 
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.reflect.MethodSignature;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -15,26 +16,50 @@ import com.chipsupply.common.Result;
 
 @Aspect
 @Component
-@RequiredArgsConstructor
 public class AuditAspect {
     private final AuditService auditService;
+    private final TransactionTemplate transactions;
+
+    public AuditAspect(AuditService auditService, PlatformTransactionManager transactionManager) {
+        this.auditService = auditService;
+        this.transactions = new TransactionTemplate(transactionManager);
+    }
 
     @Around("@annotation(auditable)")
     public Object audit(ProceedingJoinPoint point, Auditable auditable) throws Throwable {
         HttpServletRequest request = ((ServletRequestAttributes) RequestContextHolder.currentRequestAttributes()).getRequest();
         String resourceId = resolveResourceId(point);
         try {
-            Object result = point.proceed();
-            boolean success = !(result instanceof Result<?> apiResult) || Integer.valueOf(200).equals(apiResult.getCode());
+            return transactions.execute(status -> proceedInTransaction(point, auditable, request, resourceId));
+        } catch (AuditedInvocationFailure failure) {
+            throw failure.getCause();
+        }
+    }
+
+    private Object proceedInTransaction(ProceedingJoinPoint point, Auditable auditable,
+                                        HttpServletRequest request, String resourceId) {
+        Object result;
+        try {
+            result = point.proceed();
+        } catch (Throwable businessFailure) {
+            try {
+                auditService.record(auditable.action(), auditable.resourceType(), resourceId,
+                        "FAILURE", businessFailure.getClass().getSimpleName() + ": " + businessFailure.getMessage(), request);
+            } catch (Throwable auditFailure) {
+                businessFailure.addSuppressed(auditFailure);
+            }
+            throw new AuditedInvocationFailure(businessFailure);
+        }
+
+        boolean success = !(result instanceof Result<?> apiResult) || Integer.valueOf(200).equals(apiResult.getCode());
+        try {
             auditService.record(auditable.action(), auditable.resourceType(), resourceId,
                     success ? "SUCCESS" : "FAILURE",
                     success ? "业务操作成功" : "业务拒绝: " + ((Result<?>) result).getMessage(), request);
-            return result;
-        } catch (Throwable throwable) {
-            auditService.record(auditable.action(), auditable.resourceType(), resourceId,
-                    "FAILURE", throwable.getClass().getSimpleName() + ": " + throwable.getMessage(), request);
-            throw throwable;
+        } catch (Throwable auditFailure) {
+            throw new AuditedInvocationFailure(auditFailure);
         }
+        return result;
     }
 
     private String resolveResourceId(ProceedingJoinPoint point) {
@@ -48,5 +73,11 @@ public class AuditAspect {
             }
         }
         return null;
+    }
+
+    private static final class AuditedInvocationFailure extends RuntimeException {
+        private AuditedInvocationFailure(Throwable cause) {
+            super(cause);
+        }
     }
 }
