@@ -2,7 +2,6 @@ package com.chipsupply;
 
 import com.chipsupply.common.exception.*;
 import com.chipsupply.service.*;
-import com.chipsupply.init.RecoverySchemaMigration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -40,7 +39,7 @@ class RecoveryMysqlTest {
     @Autowired ProcurementAnalyticsService analytics;
     @Autowired PlatformTransactionManager manager;
     @BeforeEach void fixture(){
-        for(String table:List.of("procurement_issue","procurement_recovery_audit","event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier","user"))jdbc.update("DELETE FROM `"+table+"`");
+        for(String table:List.of("goods_receipt_batch_line","goods_receipt_batch","procurement_issue","procurement_recovery_audit","event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier","user"))jdbc.update("DELETE FROM `"+table+"`");
         jdbc.update("INSERT INTO `user`(username,password,status) VALUES('reviewer','fixture',1),('disabled','fixture',2)");
         jdbc.update("INSERT INTO supplier(id,supplier_code,name) VALUES(1,'S-1','Fixture supplier')");
         jdbc.update("INSERT INTO part(id,part_code,name,purchase_price,supplier_id) VALUES(1,'P-1','Part one',2.00,1)");
@@ -95,11 +94,11 @@ class RecoveryMysqlTest {
         for(int[] invalid:List.of(new int[]{0,20},new int[]{100001,20},new int[]{1,0},new int[]{1,101}))assertEquals(422,assertThrows(ResponseStatusException.class,()->delivery.overview(invalid[0],invalid[1],null)).getStatusCode().value());
         for(String invalid:List.of("dead","","INVALID"))assertEquals(422,assertThrows(ResponseStatusException.class,()->delivery.overview(1,20,invalid)).getStatusCode().value());
     }
-    @Test void crashedFinalAttemptEndsDeadAndMigrationIsRepeatable(){
+    @Test void crashedFinalAttemptEndsDeadWithoutChangingEventIdentity(){
         long id=event("EVT-FINAL");jdbc.update("UPDATE outbox_event SET retry_count=1 WHERE id=?",id);delivery.claimNext();
         jdbc.update("UPDATE outbox_event SET lease_until=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id=?",id);
         assertNull(delivery.claimNext());assertEquals("DEAD",jdbc.queryForObject("SELECT status FROM outbox_event WHERE id=?",String.class,id));
-        RecoverySchemaMigration.ensure(jdbc);RecoverySchemaMigration.ensure(jdbc);assertEquals("EVT-FINAL",jdbc.queryForObject("SELECT event_id FROM outbox_event WHERE id=?",String.class,id));
+        assertEquals("EVT-FINAL",jdbc.queryForObject("SELECT event_id FROM outbox_event WHERE id=?",String.class,id));
     }
     @Test void retryAuditFailureRollsBackState(){
         long id=event("EVT-ROLLBACK");jdbc.update("UPDATE outbox_event SET status='DEAD' WHERE id=?",id);

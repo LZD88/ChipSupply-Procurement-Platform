@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS `order_detail` (
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order_detail_id_order` (`id`, `order_id`),
   KEY `idx_order_id` (`order_id`),
   KEY `idx_part_id` (`part_id`),
   UNIQUE KEY `uk_order_part` (`order_id`, `part_id`),
@@ -230,7 +231,7 @@ CREATE TABLE IF NOT EXISTS `goods_receipt` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_receipt_number` (`receipt_number`),
   UNIQUE KEY `uk_receipt_order` (`order_id`),
-  CONSTRAINT `fk_receipt_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  CONSTRAINT `fk_receipt_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购收货单';
 
 CREATE TABLE IF NOT EXISTS `goods_receipt_batch` (
@@ -243,19 +244,21 @@ CREATE TABLE IF NOT EXISTS `goods_receipt_batch` (
   `request_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '幂等请求摘要',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_receipt_batch_number` (`receipt_number`),
+  UNIQUE KEY `uk_receipt_batch_id_order` (`id`, `order_id`),
   KEY `idx_receipt_batch_order` (`order_id`, `id`),
-  CONSTRAINT `fk_receipt_batch_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  CONSTRAINT `fk_receipt_batch_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='已入库采购收货批次';
 
 CREATE TABLE IF NOT EXISTS `goods_receipt_batch_line` (
   `batch_id` bigint NOT NULL COMMENT '收货批次ID',
   `order_detail_id` bigint NOT NULL COMMENT '采购订单明细ID',
+  `order_id` bigint NOT NULL COMMENT '采购订单ID，用于约束明细归属',
   `quantity` int NOT NULL COMMENT '本批实收数量',
   `amount` decimal(12,2) NOT NULL COMMENT '按订单单价计算的本批实收金额',
   PRIMARY KEY (`batch_id`, `order_detail_id`),
   KEY `idx_receipt_batch_line_detail` (`order_detail_id`, `batch_id`),
-  CONSTRAINT `fk_receipt_batch_line_batch` FOREIGN KEY (`batch_id`) REFERENCES `goods_receipt_batch` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
-  CONSTRAINT `fk_receipt_batch_line_detail` FOREIGN KEY (`order_detail_id`) REFERENCES `order_detail` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_receipt_batch_line_batch_order` FOREIGN KEY (`batch_id`, `order_id`) REFERENCES `goods_receipt_batch` (`id`, `order_id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_receipt_batch_line_detail_order` FOREIGN KEY (`order_detail_id`, `order_id`) REFERENCES `order_detail` (`id`, `order_id`) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT `ck_receipt_batch_quantity` CHECK (`quantity` > 0),
   CONSTRAINT `ck_receipt_batch_amount` CHECK (`amount` >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购收货批次明细';
@@ -277,7 +280,7 @@ CREATE TABLE IF NOT EXISTS `supplier_invoice` (
   UNIQUE KEY `uk_invoice_number` (`invoice_number`),
   UNIQUE KEY `uk_invoice_order` (`order_id`),
   KEY `idx_invoice_supplier` (`supplier_id`),
-  CONSTRAINT `fk_invoice_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_invoice_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT `fk_invoice_supplier` FOREIGN KEY (`supplier_id`) REFERENCES `supplier` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='供应商发票';
 
@@ -302,7 +305,7 @@ CREATE TABLE IF NOT EXISTS `business_event` (
   KEY `idx_event_order` (`order_id`, `occurred_at`),
   KEY `idx_event_type` (`event_type`),
   KEY `ix_analytics_outbound_history` (`event_type`, `aggregate_type`, `aggregate_id`, `status`, `occurred_at`),
-  CONSTRAINT `fk_event_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  CONSTRAINT `fk_event_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='领域业务事件流';
 
 -- 13. API 幂等记录：同一业务意图只能生成一个资源

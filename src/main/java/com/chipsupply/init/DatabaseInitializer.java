@@ -4,21 +4,17 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.stereotype.Component;
 import org.springframework.core.annotation.Order;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
-import javax.sql.DataSource;
 
 /** 初始化独立的芯片供应链业务库。结构和导出 SQL 共用同一来源，不覆盖已有业务数据。 */
 @Component
 @RequiredArgsConstructor
 @Order(10)
 public class DatabaseInitializer implements ApplicationRunner {
-    private final DataSource dataSource;
     private final JdbcTemplate jdbc;
     private final PlatformTransactionManager transactionManager;
     @Value("${chipsupply.init.enabled:true}")
@@ -29,19 +25,55 @@ public class DatabaseInitializer implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         if (!enabled) return;
-        ResourceDatabasePopulator schema = new ResourceDatabasePopulator(new ClassPathResource("db/schema.sql"));
-        schema.setSqlScriptEncoding("UTF-8");
-        schema.execute(dataSource);
-        // CREATE TABLE IF NOT EXISTS 不会给旧表补列，因此执行轻量、幂等的兼容迁移。
-        Integer versionColumns = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM information_schema.columns
-                WHERE table_schema=DATABASE() AND table_name='inventory' AND column_name='version'
+        Integer historyReady = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='flyway_schema_history'
                 """, Integer.class);
-        if (versionColumns != null && versionColumns == 0) {
-            jdbc.execute("ALTER TABLE inventory ADD COLUMN version INT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号' AFTER warehouse_location");
+        Integer migrationVersions = historyReady == null || historyReady == 0 ? 0 : jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT version) FROM flyway_schema_history
+                WHERE (success=1 OR type='BASELINE') AND version IN ('1','2')
+                """, Integer.class);
+        Integer baselineTables = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT table_name) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name IN
+                    ('user','supplier','part','purchase_order','order_detail','inventory','inventory_location',
+                     'audit_log','customer','logistics','goods_receipt','goods_receipt_batch',
+                     'goods_receipt_batch_line','supplier_invoice','business_event','api_idempotency',
+                     'outbox_event','event_consumption','procurement_issue','procurement_recovery_audit','chip_dataset')
+                """, Integer.class);
+        Integer baselineViews = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT table_name) FROM information_schema.views
+                WHERE table_schema=DATABASE() AND table_name IN
+                    ('inventory_warning_view','order_statistics_view','order_detail_full_view')
+                """, Integer.class);
+        Integer runtimeColumns = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE()
+                  AND ((table_name='inventory' AND column_name='version')
+                    OR (table_name='outbox_event' AND column_name IN
+                        ('lease_token','lease_until','delivery_revision'))
+                    OR (table_name='goods_receipt_batch_line' AND column_name='order_id'))
+                """, Integer.class);
+        Integer runtimeIndexes = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND (
+                    (table_name='purchase_order' AND index_name='ix_analytics_order_window')
+                    OR (table_name='business_event' AND index_name='ix_analytics_outbound_history'))
+                """, Integer.class);
+        Integer receiptLineConstraints = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT constraint_name) FROM information_schema.table_constraints
+                WHERE constraint_schema=DATABASE() AND table_name='goods_receipt_batch_line'
+                  AND constraint_name IN ('fk_receipt_batch_line_batch_order','fk_receipt_batch_line_detail_order')
+                """, Integer.class);
+        boolean schemaComplete = baselineTables != null && baselineTables == 21
+                && baselineViews != null && baselineViews == 3
+                && runtimeColumns != null && runtimeColumns == 5
+                && runtimeIndexes != null && runtimeIndexes == 2
+                && receiptLineConstraints != null && receiptLineConstraints == 2;
+        boolean historyComplete = historyReady != 0 && migrationVersions != null && migrationVersions == 2;
+        if (!schemaComplete || !historyComplete) {
+            throw new IllegalStateException("数据库迁移不完整：请启用 CHIP_FLYWAY_ENABLED=true 并完成 V1/V2 迁移后再写入种子数据。");
         }
-        AnalyticsIndexMigration.ensure(jdbc);
-        RecoverySchemaMigration.ensure(jdbc);
         if (!seedData) return;
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             if (jdbc.queryForObject("SELECT COUNT(*) FROM chip_dataset WHERE version='chip-supply-v3'", Integer.class) > 0) return;
@@ -50,9 +82,11 @@ public class DatabaseInitializer implements ApplicationRunner {
                     throw new IllegalStateException("目标数据库已含其他数据。请使用空的业务库，或设置 CHIP_SEED_DATA=false。");
                 }
             }
-            ResourceDatabasePopulator seed = new ResourceDatabasePopulator(new ClassPathResource("db/seed.sql"));
+            org.springframework.jdbc.datasource.init.ResourceDatabasePopulator seed =
+                    new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                            new org.springframework.core.io.ClassPathResource("db/seed.sql"));
             seed.setSqlScriptEncoding("UTF-8");
-            seed.execute(dataSource);
+            seed.execute(jdbc.getDataSource());
         });
     }
 }

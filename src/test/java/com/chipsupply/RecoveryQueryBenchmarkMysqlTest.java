@@ -24,7 +24,7 @@ class RecoveryQueryBenchmarkMysqlTest {
         String url=System.getenv("CHIP_TEST_DB_URL");assertTrue(url.matches(".*/chip_reliability_test_[0-9a-f]{12}\\?.*"));
         try(var connection=DriverManager.getConnection(url,System.getenv("CHIP_TEST_DB_USER"),System.getenv("CHIP_TEST_DB_PASSWORD"))) {
             var jdbc=new JdbcTemplate(new SingleConnectionDataSource(connection,true));var named=new NamedParameterJdbcTemplate(jdbc);
-            for(String table:List.of("procurement_issue","procurement_recovery_audit","event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier","user"))jdbc.update("DELETE FROM `"+table+"`");
+            for(String table:List.of("goods_receipt_batch_line","goods_receipt_batch","procurement_issue","procurement_recovery_audit","event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier","user"))jdbc.update("DELETE FROM `"+table+"`");
             jdbc.update("INSERT INTO supplier(id,supplier_code,name) VALUES(1,'RECOVERY-S','Fixture supplier')");
             jdbc.update("INSERT INTO part(id,part_code,name,purchase_price,supplier_id) VALUES(1,'RECOVERY-P','Target part',2,1)");
             jdbc.update("INSERT INTO purchase_order(id,order_number,total_amount,status,order_time) VALUES(1,'RECOVERY-TARGET',20,1,'2026-11-01 00:00:00')");

@@ -18,6 +18,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="CHIP_ANALYTICS_BENCHMARK",matches="true")
 class AnalyticsBenchmarkMysqlTest {
+    private static final Map<String,String[]> ANALYTICS_INDEXES=Map.of(
+        "ix_analytics_order_window",new String[]{"purchase_order","deleted,status,order_time,id"},
+        "ix_analytics_outbound_history",new String[]{"business_event","event_type,aggregate_type,aggregate_id,status,occurred_at"});
+    private static void ensureAnalyticsIndexes(JdbcTemplate jdbc){
+        ANALYTICS_INDEXES.forEach((name,spec)->{
+            Integer exists=jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?",Integer.class,spec[0],name);
+            if(exists!=null&&exists==0)jdbc.execute("CREATE INDEX "+name+" ON "+spec[0]+"("+spec[1]+")");
+        });
+    }
     static class MeasuredSource extends AbstractDataSource {
         final DataSource delegate; long rows,queries;
         MeasuredSource(DataSource source){delegate=source;}
@@ -50,13 +59,13 @@ class AnalyticsBenchmarkMysqlTest {
             jdbc.update("INSERT INTO purchase_order(id,order_number,total_amount,status,order_time,expected_delivery_date,actual_delivery_date) SELECT id,CONCAT('BENCH-',id),40,IF(MOD(id,5)=0,1,4),DATE_SUB(NOW(),INTERVAL 30 DAY),DATE_SUB(CURDATE(),INTERVAL 5 DAY),CURDATE() FROM ("+sequence+") n WHERE id<=? AND id>?",count,count==10000?0:10000);
             jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) SELECT id,1,10,2 FROM purchase_order WHERE id>?",count==10000?0:10000);
             jdbc.update("INSERT INTO order_detail(order_id,part_id,quantity,unit_price) SELECT id,2,10,2 FROM purchase_order WHERE id>?",count==10000?0:10000);
-            for(String name:com.chipsupply.init.AnalyticsIndexMigration.INDEXES.keySet()){
-                if(count==100000)jdbc.execute("DROP INDEX "+name+" ON "+com.chipsupply.init.AnalyticsIndexMigration.INDEXES.get(name)[0]);
+            for(String name:ANALYTICS_INDEXES.keySet()){
+                if(count==100000)jdbc.execute("DROP INDEX "+name+" ON "+ANALYTICS_INDEXES.get(name)[0]);
             }
             for(String indexPhase:List.of("existing-indexes","analytics-indexes")) {
             if(indexPhase.equals("analytics-indexes")) {
-                com.chipsupply.init.AnalyticsIndexMigration.ensure(jdbc);
-                com.chipsupply.init.AnalyticsIndexMigration.ensure(jdbc);
+                ensureAnalyticsIndexes(jdbc);
+                ensureAnalyticsIndexes(jdbc);
             }
             for(String kind:List.of("replenishment","supplier-risks","order-anomalies","reconciliation")){
                 measured.rows=measured.queries=0;

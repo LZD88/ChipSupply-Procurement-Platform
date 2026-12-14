@@ -78,7 +78,7 @@ class DocumentConsistencyMysqlTest {
     @BeforeEach void fixture() {
         assertTrue(System.getenv("CHIP_TEST_DB_URL").matches(".*/chip_reliability_test_[0-9a-f]{12}\\?.*"));
         failSecondPart.set(false);
-        for (String table : List.of("event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier")) jdbc.update("DELETE FROM " + table);
+        for (String table : List.of("goods_receipt_batch_line","goods_receipt_batch","event_consumption","outbox_event","business_event","supplier_invoice","goods_receipt","inventory","order_detail","logistics","purchase_order","part","supplier")) jdbc.update("DELETE FROM " + table);
         jdbc.update("INSERT INTO supplier(id,supplier_code,name) VALUES(1,'S-1','Fixture supplier')");
         jdbc.update("INSERT INTO part(id,part_code,name,purchase_price,supplier_id) VALUES(1,'P-1','Part one',2.00,1),(2,'P-2','Part two',2.00,1)");
         for (long id : List.of(1L,2L)) {
@@ -169,7 +169,7 @@ class DocumentConsistencyMysqlTest {
     }
     @Test void repeatedSchemaStartupNeverRepairsHistoricalBusinessEvidence() throws Exception {
         jdbc.update("UPDATE purchase_order SET status=4 WHERE id=1");
-        var initializer=new com.chipsupply.init.DatabaseInitializer(jdbc.getDataSource(),jdbc,transactions);
+        var initializer=new com.chipsupply.init.DatabaseInitializer(jdbc,transactions);
         org.springframework.test.util.ReflectionTestUtils.setField(initializer,"enabled",true);
         org.springframework.test.util.ReflectionTestUtils.setField(initializer,"seedData",false);
         initializer.run(new org.springframework.boot.DefaultApplicationArguments(new String[0]));

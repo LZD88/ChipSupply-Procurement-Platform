@@ -138,9 +138,9 @@ public class GoodsReceiptBatchService {
         Long batchId = jdbc.queryForObject("SELECT id FROM goods_receipt_batch WHERE receipt_number=?",
                 Long.class, receiptNumber);
         jdbc.batchUpdate("""
-                INSERT INTO goods_receipt_batch_line(batch_id,order_detail_id,quantity,amount) VALUES(?,?,?,?)
+                INSERT INTO goods_receipt_batch_line(batch_id,order_detail_id,order_id,quantity,amount) VALUES(?,?,?,?,?)
                 """, postings.stream()
-                .map(line -> new Object[]{batchId, line.orderDetailId(), line.quantity(), line.amount()}).toList());
+                .map(line -> new Object[]{batchId, line.orderDetailId(), orderId, line.quantity(), line.amount()}).toList());
 
         // Lock inventory rows in a consistent material order across independent orders.
         for (Posting line : postings.stream().sorted(Comparator.comparingLong(Posting::partId)).toList()) {
