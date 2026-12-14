@@ -4,6 +4,7 @@ from decimal import Decimal
 import argparse
 import html
 import json
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,6 +21,10 @@ def insert(table, row):
     columns = ', '.join(f'`{key}`' for key in row)
     values = ', '.join(quote(v) for v in row.values())
     return f'INSERT INTO `{table}` ({columns}) VALUES ({values}) ON DUPLICATE KEY UPDATE id=id;'
+
+def migration_order(path):
+    version = path.name[1:].split('__', 1)[0]
+    return tuple(int(part) if part.isdigit() else part for part in re.split(r'[._-]', version))
 
 def generate(quote_base_url='http://host.docker.internal:8082'):
     data = json.loads((ROOT / 'docs/chip_catalog.json').read_text(encoding='utf-8'))
@@ -49,11 +54,45 @@ def generate(quote_base_url='http://host.docker.internal:8082'):
         seed.append(insert('order_detail', dict(id=i, order_id=i, part_id=p['id'], quantity=qty, unit_price=price, remark='芯片采购业务数据', create_time=ordered)))
         if status in (3,4):
             seed.append(insert('logistics', dict(id=i, order_id=i, logistics_company='芯达供应链物流', tracking_number=f'CS-ESD-{i:05}', status=3 if status==4 else 2, ship_time=ordered, actual_arrival_time=actual, receiver='仓储专员', remark='防静电袋 / 干燥剂 / 密封交接')))
+    seed.append("""INSERT IGNORE INTO `goods_receipt`
+(`receipt_number`,`order_id`,`received_quantity`,`received_amount`,`received_at`,`warehouse_location`,`receiver`,`status`,`remark`)
+SELECT CONCAT('GR-', LPAD(o.id, 6, '0')), o.id,
+       SUM(od.quantity) - IF(MOD(o.id, 11)=0, GREATEST(1,FLOOR(SUM(od.quantity)*0.03)), 0),
+       ROUND(o.total_amount - IF(MOD(o.id,11)=0,o.total_amount*0.03,0),2),
+       COALESCE(CONCAT(o.actual_delivery_date,' 10:00:00'), DATE_ADD(o.order_time, INTERVAL 7 DAY)),
+       'ESD-A / 验收区', '仓储专员', 'CONFIRMED', IF(MOD(o.id,11)=0,'到货短装，等待供应商补发','数量与外观验收完成')
+FROM purchase_order o JOIN order_detail od ON od.order_id=o.id WHERE o.status=4 AND o.deleted=0 AND od.deleted=0 GROUP BY o.id;
+
+INSERT IGNORE INTO `supplier_invoice`
+(`invoice_number`,`order_id`,`supplier_id`,`invoice_quantity`,`invoice_amount`,`invoice_date`,`tax_rate`,`status`,`remark`)
+SELECT CONCAT('INV-', LPAD(o.id, 8, '0')), o.id, MIN(p.supplier_id), SUM(od.quantity),
+       ROUND(o.total_amount + IF(MOD(o.id,13)=0,88.00,0),2), COALESCE(o.actual_delivery_date, DATE(o.order_time)),
+       13.00, 'RECEIVED', IF(MOD(o.id,13)=0,'发票金额包含额外费用，待采购复核','电子专票已接收')
+FROM purchase_order o JOIN order_detail od ON od.order_id=o.id JOIN part p ON p.id=od.part_id
+WHERE o.status=4 AND o.deleted=0 AND od.deleted=0 GROUP BY o.id;
+
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-CREATE-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'PURCHASE_ORDER_CREATED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'procurement_agent','procurement-service','COMPLETED',CONCAT('采购订单 ',o.order_number,' 已创建'),'{}',o.order_time FROM purchase_order o WHERE o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-RECEIPT-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'GOODS_RECEIPT_CONFIRMED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_3','warehouse-service','COMPLETED',CONCAT('订单 ',o.order_number,' 完成到货验收'),'{}',gr.received_at FROM purchase_order o JOIN goods_receipt gr ON gr.order_id=o.id WHERE o.status=4 AND o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-INVOICE-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'SUPPLIER_INVOICE_RECEIVED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_1','finance-service','COMPLETED',CONCAT('订单 ',o.order_number,' 已接收供应商发票'),'{}',CONCAT(si.invoice_date,' 14:00:00') FROM purchase_order o JOIN supplier_invoice si ON si.order_id=o.id WHERE o.status=4 AND o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-WORKFLOW-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'ORDER_STATUS_CHANGED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_2','workflow-service','COMPLETED',CONCAT('订单 ',o.order_number,' 已完成审批并进入采购执行'),'{}',DATE_ADD(o.order_time,INTERVAL 1 DAY) FROM purchase_order o WHERE o.status=4 AND o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-INVENTORY-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'INVENTORY_INBOUND','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_3','inventory-service','COMPLETED',CONCAT('订单 ',o.order_number,' 对应物料已更新可用库存'),'{}',DATE_ADD(gr.received_at,INTERVAL 5 MINUTE) FROM purchase_order o JOIN goods_receipt gr ON gr.order_id=o.id WHERE o.status=4 AND o.deleted=0;""")
+    seed.append("")
     seed.append("INSERT IGNORE INTO chip_dataset(version) VALUES ('chip-supply-v3');")
     seed_sql = '\n'.join(seed)+'\n'
     (ROOT/'src/main/resources/db/seed.sql').write_text(seed_sql, encoding='utf-8')
-    schema=(ROOT/'src/main/resources/db/schema.sql').read_text(encoding='utf-8')
-    exported='-- 芯链 · 芯片采购协同平台。仅操作新的 chip_supply_db。\nCREATE DATABASE IF NOT EXISTS chip_supply_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\nUSE chip_supply_db;\n'+schema+'\nSTART TRANSACTION;\n'+seed_sql+'COMMIT;\n'
+    migrations=sorted((ROOT/'src/main/resources/db/migration').glob('V*.sql'), key=migration_order)
+    schema='\n'.join(path.read_text(encoding='utf-8') for path in migrations)
+    exported='-- 芯链 · 芯片采购协同平台完整演示导入（结构 + 合成业务数据）。仅操作新的 chip_supply_db；生产环境只执行 db/migration。\nCREATE DATABASE IF NOT EXISTS chip_supply_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\nUSE chip_supply_db;\n'+schema+'\nSTART TRANSACTION;\n'+seed_sql+'COMMIT;\n'
     for name in ['docs/database_schema.sql']:
         (ROOT/name).write_text(exported, encoding='utf-8')
     quotes=ROOT/'chip-portal/quotes';quotes.mkdir(parents=True,exist_ok=True)

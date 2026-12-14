@@ -1,4 +1,4 @@
--- 芯链 · 芯片采购协同平台。仅操作新的 chip_supply_db。
+-- 芯链 · 芯片采购协同平台完整演示导入（结构 + 合成业务数据）。仅操作新的 chip_supply_db；生产环境只执行 db/migration。
 CREATE DATABASE IF NOT EXISTS chip_supply_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 USE chip_supply_db;
 -- 芯链采购协同平台：业务库结构。唯一运行时 schema，生成导入文件时复用。
@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS `user` (
   `username` varchar(50) NOT NULL COMMENT '用户名',
   `password` varchar(100) NOT NULL COMMENT '密码(加密)',
   `real_name` varchar(50) DEFAULT NULL COMMENT '真实姓名',
-  `role` varchar(50) DEFAULT 'purchase' COMMENT '角色(admin-管理员, purchase-采购员, warehouse-仓管员, sales-销售员)',
+  `role` varchar(50) DEFAULT 'purchase' COMMENT '角色(admin-管理员, purchase-采购员, warehouse-仓管员, sales-销售员, auditor-审计员, agent-采购智能体)',
   `department` varchar(50) DEFAULT '采购部' COMMENT '部门(采购部/仓储部/销售部/财务部)',
   `phone` varchar(20) DEFAULT NULL COMMENT '电话',
   `email` varchar(100) DEFAULT NULL COMMENT '邮箱',
@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS `order_detail` (
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order_detail_id_order` (`id`, `order_id`),
   KEY `idx_order_id` (`order_id`),
   KEY `idx_part_id` (`part_id`),
   UNIQUE KEY `uk_order_part` (`order_id`, `part_id`),
@@ -127,6 +128,7 @@ CREATE TABLE IF NOT EXISTS `inventory` (
   `last_inbound_time` datetime DEFAULT NULL COMMENT '最近入库时间',
   `last_outbound_time` datetime DEFAULT NULL COMMENT '最近出库时间',
   `warehouse_location` varchar(100) DEFAULT 'ESD-A / 待分配库位' COMMENT '仓库位置',
+  `version` int NOT NULL DEFAULT '0' COMMENT '乐观锁版本号',
   `deleted` tinyint DEFAULT '0' COMMENT '删除标志(0-未删除, 1-已删除)',
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
@@ -146,7 +148,32 @@ CREATE TABLE IF NOT EXISTS `inventory_location` (
   CONSTRAINT `chk_location_quantity` CHECK (`current_quantity` >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='物料库位余额';
 
--- 7. 客户表 (customer)
+-- 7. 安全与业务审计日志（只允许追加和查询，不提供修改/删除接口）
+CREATE TABLE IF NOT EXISTS `audit_log` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '审计ID',
+  `actor_id` bigint DEFAULT NULL COMMENT '操作人ID',
+  `actor_username` varchar(50) DEFAULT NULL COMMENT '操作账号',
+  `actor_role` varchar(50) DEFAULT NULL COMMENT '操作角色',
+  `action` varchar(80) NOT NULL COMMENT '操作动作',
+  `resource_type` varchar(80) NOT NULL COMMENT '资源类型',
+  `resource_id` varchar(100) DEFAULT NULL COMMENT '资源标识',
+  `http_method` varchar(10) DEFAULT NULL COMMENT 'HTTP方法',
+  `request_path` varchar(500) DEFAULT NULL COMMENT '请求路径',
+  `request_id` varchar(64) DEFAULT NULL COMMENT '请求追踪ID',
+  `result` varchar(20) NOT NULL COMMENT 'SUCCESS/FAILURE',
+  `detail_json` text COMMENT '脱敏后的操作摘要',
+  `ip_address` varchar(64) DEFAULT NULL COMMENT '客户端IP',
+  `user_agent` varchar(500) DEFAULT NULL COMMENT '客户端标识',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发生时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_audit_actor` (`actor_username`),
+  KEY `idx_audit_resource` (`resource_type`, `resource_id`),
+  KEY `idx_audit_result` (`result`),
+  KEY `idx_audit_created_at` (`created_at`),
+  CONSTRAINT `fk_audit_actor` FOREIGN KEY (`actor_id`) REFERENCES `user` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='安全与业务审计日志';
+
+-- 8. 客户表 (customer)
 CREATE TABLE IF NOT EXISTS `customer` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '客户ID',
   `customer_code` varchar(50) NOT NULL COMMENT '客户编码',
@@ -168,7 +195,7 @@ CREATE TABLE IF NOT EXISTS `customer` (
   KEY `idx_registered_time` (`registered_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='客户表';
 
--- 8. 物流信息表 (logistics)
+-- 9. 物流信息表 (logistics)
 CREATE TABLE IF NOT EXISTS `logistics` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '物流ID',
   `order_id` bigint NOT NULL COMMENT '订单ID',
@@ -190,6 +217,176 @@ CREATE TABLE IF NOT EXISTS `logistics` (
   KEY `idx_ship_time` (`ship_time`),
   CONSTRAINT `fk_logistics_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='物流信息表';
+
+-- 10. 收货单：三单匹配中的实收依据
+CREATE TABLE IF NOT EXISTS `goods_receipt` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '收货单ID',
+  `receipt_number` varchar(50) NOT NULL COMMENT '收货单编号',
+  `order_id` bigint NOT NULL COMMENT '采购订单ID',
+  `received_quantity` int NOT NULL COMMENT '实收数量',
+  `received_amount` decimal(12,2) NOT NULL COMMENT '实收金额',
+  `received_at` datetime NOT NULL COMMENT '收货时间',
+  `warehouse_location` varchar(100) DEFAULT NULL COMMENT '收货库位',
+  `receiver` varchar(100) DEFAULT NULL COMMENT '收货人',
+  `status` varchar(20) NOT NULL DEFAULT 'CONFIRMED' COMMENT 'DRAFT/PARTIAL/CONFIRMED',
+  `remark` varchar(500) DEFAULT NULL COMMENT '备注',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_receipt_number` (`receipt_number`),
+  UNIQUE KEY `uk_receipt_order` (`order_id`),
+  CONSTRAINT `fk_receipt_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购收货单';
+
+CREATE TABLE IF NOT EXISTS `goods_receipt_batch` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '收货批次ID',
+  `order_id` bigint NOT NULL COMMENT '采购订单ID',
+  `receipt_number` varchar(50) NOT NULL COMMENT '分批收货单编号',
+  `received_at` datetime(6) NOT NULL COMMENT '本批入库时间',
+  `warehouse_location` varchar(100) NOT NULL COMMENT '收货库位',
+  `receiver` varchar(100) NOT NULL COMMENT '收货人',
+  `request_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '幂等请求摘要',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_receipt_batch_number` (`receipt_number`),
+  UNIQUE KEY `uk_receipt_batch_id_order` (`id`, `order_id`),
+  KEY `idx_receipt_batch_order` (`order_id`, `id`),
+  CONSTRAINT `fk_receipt_batch_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='已入库采购收货批次';
+
+CREATE TABLE IF NOT EXISTS `goods_receipt_batch_line` (
+  `batch_id` bigint NOT NULL COMMENT '收货批次ID',
+  `order_detail_id` bigint NOT NULL COMMENT '采购订单明细ID',
+  `order_id` bigint NOT NULL COMMENT '采购订单ID，用于约束明细归属',
+  `quantity` int NOT NULL COMMENT '本批实收数量',
+  `amount` decimal(12,2) NOT NULL COMMENT '按订单单价计算的本批实收金额',
+  PRIMARY KEY (`batch_id`, `order_detail_id`),
+  KEY `idx_receipt_batch_line_detail` (`order_detail_id`, `batch_id`),
+  CONSTRAINT `fk_receipt_batch_line_batch_order` FOREIGN KEY (`batch_id`, `order_id`) REFERENCES `goods_receipt_batch` (`id`, `order_id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_receipt_batch_line_detail_order` FOREIGN KEY (`order_detail_id`, `order_id`) REFERENCES `order_detail` (`id`, `order_id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT `ck_receipt_batch_quantity` CHECK (`quantity` > 0),
+  CONSTRAINT `ck_receipt_batch_amount` CHECK (`amount` >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采购收货批次明细';
+
+-- 11. 供应商发票：三单匹配中的应付依据
+CREATE TABLE IF NOT EXISTS `supplier_invoice` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '发票ID',
+  `invoice_number` varchar(50) NOT NULL COMMENT '发票号码',
+  `order_id` bigint NOT NULL COMMENT '采购订单ID',
+  `supplier_id` bigint DEFAULT NULL COMMENT '供应商ID',
+  `invoice_quantity` int NOT NULL COMMENT '开票数量',
+  `invoice_amount` decimal(12,2) NOT NULL COMMENT '含税发票金额',
+  `invoice_date` date NOT NULL COMMENT '开票日期',
+  `tax_rate` decimal(5,2) NOT NULL DEFAULT 13.00 COMMENT '税率百分比',
+  `status` varchar(20) NOT NULL DEFAULT 'RECEIVED' COMMENT 'RECEIVED/VERIFIED/REJECTED',
+  `remark` varchar(500) DEFAULT NULL COMMENT '备注',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_invoice_number` (`invoice_number`),
+  UNIQUE KEY `uk_invoice_order` (`order_id`),
+  KEY `idx_invoice_supplier` (`supplier_id`),
+  CONSTRAINT `fk_invoice_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT `fk_invoice_supplier` FOREIGN KEY (`supplier_id`) REFERENCES `supplier` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='供应商发票';
+
+-- 12. 业务事件流：同一 trace_id 串联请求、领域事件和资源变化
+CREATE TABLE IF NOT EXISTS `business_event` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '事件ID',
+  `event_id` varchar(64) NOT NULL COMMENT '全局事件ID',
+  `trace_id` varchar(64) NOT NULL COMMENT '端到端追踪ID',
+  `event_type` varchar(80) NOT NULL COMMENT '事件类型',
+  `aggregate_type` varchar(50) NOT NULL COMMENT '聚合类型',
+  `aggregate_id` varchar(100) NOT NULL COMMENT '聚合ID',
+  `order_id` bigint DEFAULT NULL COMMENT '关联采购订单',
+  `actor` varchar(100) DEFAULT NULL COMMENT '事件发起者',
+  `source` varchar(100) NOT NULL COMMENT '事件来源',
+  `status` varchar(20) NOT NULL DEFAULT 'COMPLETED' COMMENT 'PENDING/COMPLETED/FAILED',
+  `summary` varchar(500) NOT NULL COMMENT '业务摘要',
+  `payload_json` text COMMENT '脱敏事件负载',
+  `occurred_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发生时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_business_event_id` (`event_id`),
+  KEY `idx_event_trace` (`trace_id`, `occurred_at`),
+  KEY `idx_event_order` (`order_id`, `occurred_at`),
+  KEY `idx_event_type` (`event_type`),
+  KEY `ix_analytics_outbound_history` (`event_type`, `aggregate_type`, `aggregate_id`, `status`, `occurred_at`),
+  CONSTRAINT `fk_event_order` FOREIGN KEY (`order_id`) REFERENCES `purchase_order` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='领域业务事件流';
+
+-- 13. API 幂等记录：同一业务意图只能生成一个资源
+CREATE TABLE IF NOT EXISTS `api_idempotency` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `idempotency_key` varchar(128) NOT NULL,
+  `request_hash` varchar(64) NOT NULL,
+  `resource_type` varchar(50) NOT NULL,
+  `resource_id` bigint DEFAULT NULL,
+  `response_json` longtext,
+  `status` varchar(20) NOT NULL DEFAULT 'PROCESSING',
+  `expires_at` datetime NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_idempotency_key` (`idempotency_key`),
+  KEY `idx_idempotency_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='接口幂等记录';
+
+-- 14. 事务消息表：和业务写入共享 MySQL 事务，RabbitMQ 暂停时消息仍不会丢
+CREATE TABLE IF NOT EXISTS `outbox_event` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `event_id` varchar(64) NOT NULL,
+  `aggregate_type` varchar(50) NOT NULL,
+  `aggregate_id` varchar(100) NOT NULL,
+  `event_type` varchar(80) NOT NULL,
+  `trace_id` varchar(64) NOT NULL,
+  `payload_json` longtext,
+  `status` varchar(20) NOT NULL DEFAULT 'PENDING',
+  `retry_count` int NOT NULL DEFAULT 0,
+  `lease_token` char(32) DEFAULT NULL,
+  `lease_until` datetime(6) DEFAULT NULL,
+  `delivery_revision` bigint NOT NULL DEFAULT 0,
+  `next_attempt_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_error` varchar(500) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `published_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_outbox_event_id` (`event_id`),
+  KEY `idx_outbox_pending` (`status`,`next_attempt_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='事务消息发件箱';
+
+CREATE TABLE IF NOT EXISTS `event_consumption` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `consumer_name` varchar(100) NOT NULL,
+  `event_id` varchar(64) NOT NULL,
+  `consumed_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_event_consumer` (`consumer_name`,`event_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='消息消费去重日志';
+
+CREATE TABLE IF NOT EXISTS `procurement_issue` (
+  `kind` varchar(30) NOT NULL,
+  `order_id` bigint NOT NULL,
+  `assignee` varchar(50) DEFAULT NULL,
+  `deadline` date DEFAULT NULL,
+  `state` varchar(30) NOT NULL,
+  `note` varchar(1000) NOT NULL,
+  `revision` bigint NOT NULL,
+  `updated_by` varchar(50) NOT NULL,
+  `updated_at` datetime(6) NOT NULL,
+  `verified_at` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`kind`,`order_id`),
+  KEY `idx_issue_state` (`state`,`deadline`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `procurement_recovery_audit` (
+  `id` bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `actor` varchar(50) NOT NULL,
+  `action` varchar(50) NOT NULL,
+  `resource_key` varchar(120) NOT NULL,
+  `revision` bigint NOT NULL,
+  `detail_json` json NOT NULL,
+  `created_at` datetime(6) NOT NULL,
+  KEY `idx_recovery_resource` (`resource_key`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 演示单据和事件仅在 db/seed.sql 中初始化，结构迁移不得补录历史业务证据。
 
 -- ==================== 视图定义 ====================
 
@@ -252,6 +449,63 @@ WHERE od.deleted = 0 AND o.deleted = 0 AND p.deleted = 0;
 
 
 CREATE TABLE IF NOT EXISTS chip_dataset (version varchar(50) PRIMARY KEY, seeded_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Upgrade only schemas that already satisfy the V1 receipt-line integrity contract.
+-- Other non-empty databases must be reconciled by the offline DBA baseline procedure first.
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema=DATABASE() AND table_name='inventory' AND column_name='version')=0,
+  'ALTER TABLE inventory ADD COLUMN version INT NOT NULL DEFAULT 0 COMMENT ''乐观锁版本号'' AFTER warehouse_location',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema=DATABASE() AND table_name='outbox_event' AND column_name='lease_token')=0,
+  'ALTER TABLE outbox_event ADD COLUMN lease_token CHAR(32) DEFAULT NULL',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema=DATABASE() AND table_name='outbox_event' AND column_name='lease_until')=0,
+  'ALTER TABLE outbox_event ADD COLUMN lease_until DATETIME(6) DEFAULT NULL',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema=DATABASE() AND table_name='outbox_event' AND column_name='delivery_revision')=0,
+  'ALTER TABLE outbox_event ADD COLUMN delivery_revision BIGINT NOT NULL DEFAULT 0',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics
+   WHERE table_schema=DATABASE() AND table_name='purchase_order' AND index_name='ix_analytics_order_window')=0,
+  'CREATE INDEX ix_analytics_order_window ON purchase_order(deleted,status,order_time,id)',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics
+   WHERE table_schema=DATABASE() AND table_name='business_event' AND index_name='ix_analytics_outbound_history')=0,
+  'CREATE INDEX ix_analytics_outbound_history ON business_event(event_type,aggregate_type,aggregate_id,status,occurred_at)',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
 
 START TRANSACTION;
 -- 自动生成：python3 scripts/generate_chip_assets.py；重复导入不覆盖已有业务记录。
@@ -525,5 +779,38 @@ INSERT INTO `logistics` (`id`, `order_id`, `logistics_company`, `tracking_number
 INSERT INTO `purchase_order` (`id`, `order_number`, `total_amount`, `status`, `order_time`, `expected_delivery_date`, `actual_delivery_date`, `created_by`, `remark`, `create_time`) VALUES (72, 'CS-PO-0072', 7164.00, 4, DATE_SUB(CURDATE(), INTERVAL 161 DAY), DATE_ADD(DATE_SUB(CURDATE(), INTERVAL 161 DAY), INTERVAL 7 DAY), DATE_SUB(CURDATE(), INTERVAL 154 DAY), 2, '芯片采购 / CS-IMU-06 / 第6批', DATE_SUB(CURDATE(), INTERVAL 161 DAY)) ON DUPLICATE KEY UPDATE id=id;
 INSERT INTO `order_detail` (`id`, `order_id`, `part_id`, `quantity`, `unit_price`, `remark`, `create_time`) VALUES (72, 72, 24, 400, 17.91, '芯片采购业务数据', DATE_SUB(CURDATE(), INTERVAL 161 DAY)) ON DUPLICATE KEY UPDATE id=id;
 INSERT INTO `logistics` (`id`, `order_id`, `logistics_company`, `tracking_number`, `status`, `ship_time`, `actual_arrival_time`, `receiver`, `remark`) VALUES (72, 72, '芯达供应链物流', 'CS-ESD-00072', 3, DATE_SUB(CURDATE(), INTERVAL 161 DAY), DATE_SUB(CURDATE(), INTERVAL 154 DAY), '仓储专员', '防静电袋 / 干燥剂 / 密封交接') ON DUPLICATE KEY UPDATE id=id;
+INSERT IGNORE INTO `goods_receipt`
+(`receipt_number`,`order_id`,`received_quantity`,`received_amount`,`received_at`,`warehouse_location`,`receiver`,`status`,`remark`)
+SELECT CONCAT('GR-', LPAD(o.id, 6, '0')), o.id,
+       SUM(od.quantity) - IF(MOD(o.id, 11)=0, GREATEST(1,FLOOR(SUM(od.quantity)*0.03)), 0),
+       ROUND(o.total_amount - IF(MOD(o.id,11)=0,o.total_amount*0.03,0),2),
+       COALESCE(CONCAT(o.actual_delivery_date,' 10:00:00'), DATE_ADD(o.order_time, INTERVAL 7 DAY)),
+       'ESD-A / 验收区', '仓储专员', 'CONFIRMED', IF(MOD(o.id,11)=0,'到货短装，等待供应商补发','数量与外观验收完成')
+FROM purchase_order o JOIN order_detail od ON od.order_id=o.id WHERE o.status=4 AND o.deleted=0 AND od.deleted=0 GROUP BY o.id;
+
+INSERT IGNORE INTO `supplier_invoice`
+(`invoice_number`,`order_id`,`supplier_id`,`invoice_quantity`,`invoice_amount`,`invoice_date`,`tax_rate`,`status`,`remark`)
+SELECT CONCAT('INV-', LPAD(o.id, 8, '0')), o.id, MIN(p.supplier_id), SUM(od.quantity),
+       ROUND(o.total_amount + IF(MOD(o.id,13)=0,88.00,0),2), COALESCE(o.actual_delivery_date, DATE(o.order_time)),
+       13.00, 'RECEIVED', IF(MOD(o.id,13)=0,'发票金额包含额外费用，待采购复核','电子专票已接收')
+FROM purchase_order o JOIN order_detail od ON od.order_id=o.id JOIN part p ON p.id=od.part_id
+WHERE o.status=4 AND o.deleted=0 AND od.deleted=0 GROUP BY o.id;
+
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-CREATE-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'PURCHASE_ORDER_CREATED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'procurement_agent','procurement-service','COMPLETED',CONCAT('采购订单 ',o.order_number,' 已创建'),'{}',o.order_time FROM purchase_order o WHERE o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-RECEIPT-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'GOODS_RECEIPT_CONFIRMED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_3','warehouse-service','COMPLETED',CONCAT('订单 ',o.order_number,' 完成到货验收'),'{}',gr.received_at FROM purchase_order o JOIN goods_receipt gr ON gr.order_id=o.id WHERE o.status=4 AND o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-INVOICE-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'SUPPLIER_INVOICE_RECEIVED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_1','finance-service','COMPLETED',CONCAT('订单 ',o.order_number,' 已接收供应商发票'),'{}',CONCAT(si.invoice_date,' 14:00:00') FROM purchase_order o JOIN supplier_invoice si ON si.order_id=o.id WHERE o.status=4 AND o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-WORKFLOW-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'ORDER_STATUS_CHANGED','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_2','workflow-service','COMPLETED',CONCAT('订单 ',o.order_number,' 已完成审批并进入采购执行'),'{}',DATE_ADD(o.order_time,INTERVAL 1 DAY) FROM purchase_order o WHERE o.status=4 AND o.deleted=0;
+INSERT IGNORE INTO `business_event`
+(`event_id`,`trace_id`,`event_type`,`aggregate_type`,`aggregate_id`,`order_id`,`actor`,`source`,`status`,`summary`,`payload_json`,`occurred_at`)
+SELECT CONCAT('EVT-SEED-INVENTORY-',o.id),CONCAT('TRACE-PO-',LPAD(o.id,6,'0')),'INVENTORY_INBOUND','PURCHASE_ORDER',CAST(o.id AS CHAR),o.id,'ops_user_3','inventory-service','COMPLETED',CONCAT('订单 ',o.order_number,' 对应物料已更新可用库存'),'{}',DATE_ADD(gr.received_at,INTERVAL 5 MINUTE) FROM purchase_order o JOIN goods_receipt gr ON gr.order_id=o.id WHERE o.status=4 AND o.deleted=0;
+
 INSERT IGNORE INTO chip_dataset(version) VALUES ('chip-supply-v3');
 COMMIT;

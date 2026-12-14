@@ -26,12 +26,11 @@ def main():
         with connection.cursor() as cursor:
             cursor.execute(f'CREATE DATABASE `{schema}` CHARACTER SET utf8mb4')
             cursor.execute(f'USE `{schema}`')
-            # Extract real table DDL only; do not import demonstrations or change any existing schema.
-            ddl = (root / 'src/main/resources/db/schema.sql').read_text(encoding='utf-8')
-            for statement in re.findall(r'CREATE TABLE IF NOT EXISTS .*?;', ddl, re.S):
-                cursor.execute(statement)
         env = dict(os.environ, CHIP_TEST_DB_URL=f"jdbc:mysql://{options['host']}:{options['port']}/{schema}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC",
                    CHIP_TEST_DB_USER=options['user'], CHIP_TEST_DB_PASSWORD=options['password'])
+        migrated = run_maven(['-q', 'flyway:migrate'], cwd=root, env=env)
+        if migrated != 0:
+            return migrated
         arguments = sys.argv[1:]
         if '--benchmark' in arguments:
             arguments.remove('--benchmark')
