@@ -5,7 +5,7 @@
 
 1. `docs/chip_catalog.json` 是物料、供应商、MOQ、封装、参数、价格和库存的统一业务目录。
 2. scripts/generate_chip_assets.py 生成运行时 seed、完整导入 SQL、报价 HTML 和智能体 URL 映射。
-3. Java 启动使用 src/main/resources/db/schema.sql 与 seed.sql；重复启动不改写已有业务数据。
+3. Java 启动先由 Flyway 校验并执行 `src/main/resources/db/migration`，再由 `seed.sql` 初始化演示数据；重复启动不改写已有业务数据。
 4. 24 个采购物料对应 12 个 MPN，每个 MPN 两家供应商。相同 MPN / 封装 / 温度等级可以用于报价对比。
 5. 价格均为人民币/片的采购参考单价，不含真实税费与运费分解。历史订单价格按生成规则计算。
 6. 历史订单日期相对首次导入当天；以后重启不会重新滚动日期。需要重新初始化预置数据时请使用空库。

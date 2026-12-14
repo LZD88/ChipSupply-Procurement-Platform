@@ -88,6 +88,7 @@ flowchart LR
 | `CHIP_DB_URL` | `jdbc:mysql://localhost:3306/chip_supply_db?...` | JDBC 连接地址 |
 | `CHIP_DB_USER` | `root` | 数据库用户 |
 | `CHIP_DB_PASSWORD` | `123456` | 本地开发默认值，部署时必须覆盖 |
+| `CHIP_FLYWAY_ENABLED` | `true` | 启动时校验并执行 `db/migration`；生产环境不要关闭 |
 | `CHIP_SEED_DATA` | `true` | 是否写入预置业务数据 |
 | `CHIP_SQL_LOG_LEVEL` | `debug` | SQL 日志级别 |
 | `CHIP_CORS_ALLOWED_ORIGINS` | 空 | 逗号分隔的可信浏览器来源；留空只允许同源，非空时必须包含平台自身 Origin，禁止通配符 |
@@ -95,6 +96,12 @@ flowchart LR
 | `CHIP_LOGIN_IP_ATTEMPT_LIMIT` | `20` | 单个来源 IP 在窗口内允许的登录尝试次数；同一 NAT 出口共享额度 |
 | `CHIP_LOGIN_ATTEMPT_WINDOW_SECONDS` | `900` | 登录尝试计数窗口 |
 | `SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES` | Spring 默认私网/回环 | 受信反向代理正则；公网代理部署必须显式配置，且不要直接暴露应用端口 |
+
+数据库结构由 Flyway 管理：空库直接执行 `V1`、`V2`；非空且无迁移历史的旧库默认拒绝启动，
+避免把缺表或缺列的库误当成完整基线。旧库首次接入必须走变更单，由 DBA 核对结构后显式执行
+Flyway `baseline`，应用启动配置不允许自动放行。
+应用不会在业务启动代码里临时补列或补索引；
+迁移失败会阻止应用继续启动。
 
 ### 3. 构建并运行
 
