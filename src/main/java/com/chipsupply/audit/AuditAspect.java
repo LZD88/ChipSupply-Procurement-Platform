@@ -7,6 +7,7 @@ import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.reflect.MethodSignature;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -19,10 +20,13 @@ import com.chipsupply.common.Result;
 public class AuditAspect {
     private final AuditService auditService;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate failedOperations;
 
     public AuditAspect(AuditService auditService, PlatformTransactionManager transactionManager) {
         this.auditService = auditService;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.failedOperations = new TransactionTemplate(transactionManager);
+        this.failedOperations.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Around("@annotation(auditable)")
@@ -32,7 +36,16 @@ public class AuditAspect {
         try {
             return transactions.execute(status -> proceedInTransaction(point, auditable, request, resourceId));
         } catch (AuditedInvocationFailure failure) {
-            throw failure.getCause();
+            Throwable businessFailure = failure.getCause();
+            // 业务写入已经回滚。失败记录独立提交，避免持久化异常中可能包含的原始请求。
+            try {
+                failedOperations.executeWithoutResult(status -> auditService.record(
+                        auditable.action(), auditable.resourceType(), resourceId,
+                        "FAILURE", businessFailure.getClass().getSimpleName(), request));
+            } catch (Throwable auditFailure) {
+                businessFailure.addSuppressed(auditFailure);
+            }
+            throw businessFailure;
         }
     }
 
@@ -42,23 +55,13 @@ public class AuditAspect {
         try {
             result = point.proceed();
         } catch (Throwable businessFailure) {
-            try {
-                auditService.record(auditable.action(), auditable.resourceType(), resourceId,
-                        "FAILURE", businessFailure.getClass().getSimpleName() + ": " + businessFailure.getMessage(), request);
-            } catch (Throwable auditFailure) {
-                businessFailure.addSuppressed(auditFailure);
-            }
             throw new AuditedInvocationFailure(businessFailure);
         }
 
         boolean success = !(result instanceof Result<?> apiResult) || Integer.valueOf(200).equals(apiResult.getCode());
-        try {
-            auditService.record(auditable.action(), auditable.resourceType(), resourceId,
-                    success ? "SUCCESS" : "FAILURE",
-                    success ? "业务操作成功" : "业务拒绝: " + ((Result<?>) result).getMessage(), request);
-        } catch (Throwable auditFailure) {
-            throw new AuditedInvocationFailure(auditFailure);
-        }
+        auditService.record(auditable.action(), auditable.resourceType(), resourceId,
+                success ? "SUCCESS" : "FAILURE",
+                success ? "业务操作成功" : "业务拒绝: " + ((Result<?>) result).getMessage(), request);
         return result;
     }
 

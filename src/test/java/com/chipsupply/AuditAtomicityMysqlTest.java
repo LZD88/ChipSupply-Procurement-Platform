@@ -5,6 +5,7 @@ import com.chipsupply.audit.AuditService;
 import com.chipsupply.audit.Auditable;
 import com.chipsupply.common.Result;
 import com.chipsupply.config.MyBatisPlusConfig;
+import com.chipsupply.security.AuthenticatedUser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,10 +16,13 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.EnableAspectJAutoProxy;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,14 +31,10 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import javax.sql.DataSource;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.reset;
 
 @SpringJUnitConfig(AuditAtomicityMysqlTest.Config.class)
 @EnabledIfEnvironmentVariable(named = "CHIP_TEST_DB_URL", matches = ".*chip_reliability_test_[0-9a-f]{12}.*")
@@ -43,7 +43,7 @@ class AuditAtomicityMysqlTest {
     @EnableAspectJAutoProxy(proxyTargetClass = true)
     @EnableTransactionManagement
     @MapperScan("com.chipsupply.mapper")
-    @Import({MyBatisPlusConfig.class, AuditAspect.class, FixtureService.class})
+    @Import({MyBatisPlusConfig.class, AuditAspect.class, AuditService.class, FixtureService.class})
     static class Config {
         @Bean DataSource dataSource() {
             return new DriverManagerDataSource(System.getenv("CHIP_TEST_DB_URL"),
@@ -55,7 +55,6 @@ class AuditAtomicityMysqlTest {
         }
 
         @Bean JdbcTemplate jdbc(DataSource source) { return new JdbcTemplate(source); }
-        @Bean AuditService auditService() { return mock(AuditService.class); }
     }
 
     @Service
@@ -69,37 +68,67 @@ class AuditAtomicityMysqlTest {
             jdbc.update("UPDATE purchase_order SET status=2 WHERE id=1");
             return Result.success();
         }
+
+        @Auditable(action = "ORDER_STATUS_TRANSITION", resourceType = "PURCHASE_ORDER")
+        public void failAfterWrite() {
+            jdbc.update("UPDATE purchase_order SET status=2 WHERE id=1");
+            throw new IllegalStateException("order rejected");
+        }
     }
 
     @Autowired FixtureService fixture;
-    @Autowired AuditService audit;
     @Autowired JdbcTemplate jdbc;
+    private final String requestId = UUID.randomUUID().toString();
 
     @BeforeEach
     void setUp() {
-        reset(audit);
-        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/fixture")));
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/fixture");
+        request.addHeader("X-Request-Id", requestId);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         jdbc.update("INSERT INTO purchase_order(id,order_number,total_amount,status) "
                 + "VALUES(1,'PO-AUDIT',10.00,1) ON DUPLICATE KEY UPDATE status=1,total_amount=10.00");
     }
 
     @AfterEach
     void tearDown() {
+        SecurityContextHolder.clearContext();
         RequestContextHolder.resetRequestAttributes();
+    }
+
+    private void useMissingActor() {
+        // Exercise the real audit_log foreign key in the disposable schema.
+        AuthenticatedUser missing = new AuthenticatedUser(-1L, "missing", "BUYER", "fixture");
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(missing, null));
     }
 
     @Test
     void auditFailureRollsBackTheBusinessWrite() {
-        doThrow(new IllegalStateException("audit unavailable")).when(audit)
-                .record(anyString(), anyString(), any(), anyString(), anyString(), any());
-
-        assertThrows(IllegalStateException.class, fixture::changeStatus);
+        useMissingActor();
+        assertThrows(DataIntegrityViolationException.class, fixture::changeStatus);
         assertEquals(1, jdbc.queryForObject("SELECT status FROM purchase_order WHERE id=1", Integer.class));
+    }
+
+    @Test
+    void failedOperationIsRecordedDespiteRollback() {
+        assertThrows(IllegalStateException.class, fixture::failAfterWrite);
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM purchase_order WHERE id=1", Integer.class));
+        assertEquals("FAILURE", jdbc.queryForObject(
+                "SELECT result FROM audit_log WHERE request_id=?", String.class, requestId));
+    }
+
+    @Test
+    void secondaryAuditFailureDoesNotReplaceBusinessError() {
+        useMissingActor();
+        IllegalStateException error = assertThrows(IllegalStateException.class, fixture::failAfterWrite);
+        assertEquals("order rejected", error.getMessage());
+        assertEquals(1, error.getSuppressed().length);
     }
 
     @Test
     void successfulAuditAndBusinessWriteCommitTogether() {
         assertEquals(200, fixture.changeStatus().getCode());
         assertEquals(2, jdbc.queryForObject("SELECT status FROM purchase_order WHERE id=1", Integer.class));
+        assertEquals("SUCCESS", jdbc.queryForObject(
+                "SELECT result FROM audit_log WHERE request_id=?", String.class, requestId));
     }
 }
