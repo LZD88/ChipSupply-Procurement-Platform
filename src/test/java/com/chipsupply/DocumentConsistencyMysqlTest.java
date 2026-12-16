@@ -285,6 +285,37 @@ class DocumentConsistencyMysqlTest {
     private static void assertQuantity(long expected,Map<String,Object> result,String name) {
         assertEquals(0,BigDecimal.valueOf(expected).compareTo(new BigDecimal(result.get(name).toString())),name);
     }
+    @Test void procurementInboxListsOnlyActionableItemsWithGlobalCounts() throws Exception {
+        var day=java.time.LocalDate.now();
+        addOrder(3,3,day.minusDays(2),10,day);
+        addOrder(4,3,day,10,day);
+        addOrder(5,3,day.plusDays(1),10,day);
+        reconciliation.saveReceipt(5L,10,new BigDecimal("20.00"),"Receiver","A");
+        reconciliation.saveInvoice(5L,"INV-5",10,new BigDecimal("25.00"),null);
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,5,8),(2,10,10)");
+        var mvc=MockMvcBuilders.standaloneSetup(
+                new com.chipsupply.controller.ProcurementAnalyticsController(analytics)).build();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v2/control-tower/todos").param("size","1").param("page","2"))
+            .andExpect(MockMvcResultMatchers.status().isOk())
+            .andExpect(jsonPath("$.data.counts.approval").value(2))
+            .andExpect(jsonPath("$.data.counts.overdue").value(1))
+            .andExpect(jsonPath("$.data.counts.shortage").value(1))
+            .andExpect(jsonPath("$.data.counts.discrepancy").value(1))
+            .andExpect(jsonPath("$.data.items.length()").value(1))
+            .andExpect(jsonPath("$.data.items[0].orderId").value(2));
+        for (String kind:List.of("overdue","shortage","discrepancy")) {
+            var row=(Map<?,?>)((List<?>)analytics.todos(kind,1,10).get("items")).get(0);
+            switch(kind) {
+                case "shortage" -> assertEquals(5,((Number)row.get("gap")).intValue());
+                case "overdue" -> assertEquals(3,((Number)row.get("orderId")).intValue());
+                case "discrepancy" -> assertFalse(((List<?>)row.get("differences")).isEmpty());
+            }
+        }
+        jdbc.update("UPDATE purchase_order SET status=2 WHERE id=1");
+        assertEquals(1L,analytics.todos("approval",1,10).get("total"));
+    }
+
     @Test void reconciliationPageUsesGlobalSummaryAndOrderOnlyRecheck() {
         reconciliation.saveReceipt(1L,10,new BigDecimal("20.00"),"Receiver","A");
         reconciliation.saveInvoice(1L,"INVOICE-1",10,new BigDecimal("21.00"),null);

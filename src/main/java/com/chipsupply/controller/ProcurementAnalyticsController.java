@@ -20,6 +20,12 @@ public class ProcurementAnalyticsController {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND,"分析接口不存在");
         return Result.success(analytics.page(kind,page,size,q,level));
     }
+    @GetMapping("/control-tower/todos")
+    public Result<Map<String,Object>> todos(@RequestParam(defaultValue="approval") String kind,
+            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="20") int size) {
+        return Result.success(analytics.todos(kind,page,size));
+    }
+
     @GetMapping("/control-tower/reconciliation")
     public Result<Map<String,Object>> reconciliation(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,
             @RequestParam(required=false) String q,@RequestParam(required=false) String level) {
