@@ -373,3 +373,10 @@ body[data-connection="offline"] .workspace-label .status-dot:after{animation:non
 .table-scroll{max-width:100%;overflow:auto}.recovery-evidence{max-height:300px;max-width:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 var(--font-ui);padding:14px;background:var(--bg);border-radius:10px}.form-grid textarea{width:100%;min-height:90px;border:1px solid var(--line);border-radius:8px;padding:10px;resize:vertical}.alert-card>.secondary,.alert-card>div:last-child{align-self:center}.alert-card>div:last-child>.secondary{display:block;margin:6px 0}
 .recovery-toolbar{flex-wrap:wrap;margin:0 20px 12px}.recovery-toolbar label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.recovery-toolbar select{max-width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}.recovery-counts{padding:0 20px;overflow-wrap:anywhere;font-size:12px}.recovery-pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px;padding:16px}.recovery-pagination span{font-size:12px}
 @media(max-width:600px){.recovery-pagination>span{order:-1;text-align:center}}
+.todo-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.todo-tabs button{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;text-align:left;padding:18px 20px;border:1px solid var(--line);border-radius:var(--radius);background:white;color:var(--ink);font-weight:600;cursor:pointer}
+.todo-tabs button:hover{border-color:var(--accent)}
+.todo-tabs button[aria-pressed=true]{background:var(--nav);color:white;border-color:var(--nav)}
+.todo-tabs strong{font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums}
+.todo-tabs button[aria-pressed=true] strong{color:var(--lime)}
+@media(max-width:980px){.todo-tabs{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.todo-tabs button{padding:14px}}
