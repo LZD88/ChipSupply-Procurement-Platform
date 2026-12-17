@@ -1,3 +1,4 @@
+import {procurementInbox} from './procurement-inbox.js';
 import {recoveryUI} from './recovery.js';
 import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
 'use strict';
@@ -6,7 +7,7 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'
 const num = n => Number(n || 0).toLocaleString('zh-CN');
 const money = n => '¥' + Number(n || 0).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
 const statusNames = ['','待审核','已审核','采购中','已入库','已取消'];
-const labels = {overview:['采购总览','掌握每一颗芯片的供应节奏。'],catalog:['芯片目录','从料号到封装，匹配业务需求与供应资源。'],inventory:['库存监控','连接现有库存与补货需求，关注每一个供应缺口。'],orders:['采购订单','清晰记录从采购申请到芯片交付的全过程。'],suppliers:['供应网络','在价格、供货能力与交期之间，找到合适的平衡。'],replenishment:['智能补货','根据库存水位、采购历史与供应交期提示补货风险。'],'supplier-risk':['供应商风险雷达','把信用、履约、交期与供应集中度转化为可行动的风险信号。'],'order-alerts':['订单异常预警','主动识别审批停滞、发运缺失、交付逾期与物流异常。'],reconciliation:['三单匹配与采购对账','核验采购单、收货单与供应商发票，让每笔应付都有业务依据。'],'event-traces':['事件链路追踪','用统一 Trace ID 串联订单、仓储、财务和库存的业务事件。'],audit:['审计日志','追踪关键业务操作与安全事件，形成可核验的责任链。']};
+const labels = {todos:['采购待办','集中查看待审批的订单、逾期到货、库存缺口和对账异常。'],overview:['采购总览','掌握每一颗芯片的供应节奏。'],catalog:['芯片目录','从料号到封装，匹配业务需求与供应资源。'],inventory:['库存监控','连接现有库存与补货需求，关注每一个供应缺口。'],orders:['采购订单','清晰记录从采购申请到芯片交付的全过程。'],suppliers:['供应网络','在价格、供货能力与交期之间，找到合适的平衡。'],replenishment:['智能补货','根据库存水位、采购历史与供应交期提示补货风险。'],'supplier-risk':['供应商风险雷达','把信用、履约、交期与供应集中度转化为可行动的风险信号。'],'order-alerts':['订单异常预警','主动识别审批停滞、发运缺失、交付逾期与物流异常。'],reconciliation:['三单匹配与采购对账','核验采购单、收货单与供应商发票，让每笔应付都有业务依据。'],'event-traces':['事件链路追踪','用统一 Trace ID 串联订单、仓储、财务和库存的业务事件。'],audit:['审计日志','追踪关键业务操作与安全事件，形成可核验的责任链。']};
 const roleNames={admin:'管理员',purchase:'采购员',warehouse:'仓管员',sales:'销售员',auditor:'审计员',agent:'采购智能体'};
 let state = {view:'overview', page:1, category:'', search:'', status:'', warningOnly:false, selectedRiskSupplier:'', suppliers:[], parts:[], user:null};
 let revision = 0;
@@ -72,6 +73,10 @@ function overviewCircuit() {
     return `<path d="M${position} 65v11m0 112v11M214 ${side}h11m111 0h11"/>`;
   }).join('');
   return `<div class="circuit circuit-animated" aria-hidden="true"><div class="circuit-aura"></div><svg class="circuit-board" viewBox="0 0 560 260" fill="none"><g class="circuit-traces">${routes.map(d=>`<path d="${d}"/>`).join('')}</g><g class="circuit-signals">${routes.map((d,i)=>`<path d="${d}" pathLength="100" style="--signal-delay:-${i*.63}s;--signal-duration:${3.6+(i%3)*.7}s"/>`).join('')}</g><g class="circuit-nodes"><circle cx="20" cy="62" r="3"/><circle cx="44" cy="222" r="3"/><circle cx="540" cy="55" r="3"/><circle cx="520" cy="218" r="3"/></g><g class="chip-assembly"><rect class="chip-halo halo-outer" x="202" y="53" width="156" height="156" rx="29"/><rect class="chip-halo halo-inner" x="213" y="64" width="134" height="134" rx="23"/><g class="chip-pins">${pins}</g><rect class="chip-package" x="224" y="76" width="112" height="112" rx="16"/><rect class="chip-die" x="241" y="93" width="78" height="78" rx="10"/><path class="chip-die-circuit" d="M252 112h11v-8h14m30 48h-12v8h-15M253 151v-16m54-22v16"/><path class="chip-scan" d="M242 94h76"/><text x="280" y="138" class="chip-wordmark" text-anchor="middle">CHIP</text><circle class="chip-core-light" cx="280" cy="155" r="2"/></g></svg></div><button class="motion-toggle hero-motion-toggle" type="button" aria-label="暂停页面动效" aria-pressed="false" title="暂停页面动效"><svg class="motion-pause-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4v8m6-8v8"/></svg><svg class="motion-play-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3 7 5-7 5Z"/></svg><span>暂停动效</span></button>`;
+}
+async function todos() {
+  const data=await api('/v2/control-tower/todos?'+params({kind:state.category || 'approval',page:state.page,size:20}));
+  return procurementInbox(data,{escapeHtml,num,money,table,analyticsPagination,issueButton:recovery.issueButton});
 }
 async function overview() {
   const [dashboard, warnings, trend, orders] = await Promise.all([api('/statistics/dashboard'),api('/inventory/warning'),api('/statistics/monthly-trend'),api('/orders/page?size=5')]);
@@ -229,7 +234,7 @@ async function render() {
   $('#error').hidden=true;
   setConnection('connecting');
   try {
-    const markup=await ({overview,catalog,inventory,orders,suppliers,replenishment,'supplier-risk':supplierRisk,'order-alerts':orderAlerts,reconciliation,'event-traces':eventTraces,audit}[state.view])();
+    const markup=await ({overview,todos,catalog,inventory,orders,suppliers,replenishment,'supplier-risk':supplierRisk,'order-alerts':orderAlerts,reconciliation,'event-traces':eventTraces,audit}[state.view])();
     if(version!==revision)return;
     $('#view').innerHTML=markup; setConnection('online'); enforceRoleVisibility(); bindView(); syncMotionControls();
   } catch(e) {if(version===revision){error('数据读取失败：'+e.message+'。请确认 Java 服务与 MySQL 已启动，然后点击刷新。'); setConnection('offline'); $('#view').innerHTML='<div class="empty">数据暂不可用</div>';}}

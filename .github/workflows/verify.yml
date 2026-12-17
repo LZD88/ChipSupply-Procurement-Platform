@@ -49,7 +49,7 @@ jobs:
           node --check chip-portal/portal.js
           node --check chip-portal/recovery.js
           node --check chip-portal/receipt-batches.js
-          node --test chip-portal/recovery.test.mjs chip-portal/receipt-batches.test.mjs
+          node --test chip-portal/recovery.test.mjs chip-portal/receipt-batches.test.mjs chip-portal/procurement-inbox.test.mjs
       - name: Run unit and isolated MySQL integration tests
         run: python scripts/run_mysql_tests.py
       - name: Build application
