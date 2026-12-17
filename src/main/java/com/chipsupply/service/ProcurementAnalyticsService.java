@@ -49,6 +49,49 @@ public class ProcurementAnalyticsService {
         return query(kind,page,size,q,level,false);
     }
 
+    /** One snapshot for category totals and the selected page. No order or stock mutations. */
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> todos(String kind, int page, int size) {
+        String orders = """
+                SELECT id AS orderId, order_number AS orderNumber, order_time AS orderTime,
+                       total_amount AS totalAmount, expected_delivery_date AS expectedDeliveryDate,
+                       DATEDIFF(DATE(:now), expected_delivery_date) AS overdueDays
+                FROM purchase_order WHERE deleted=0 AND
+                """;
+        String shortages = """
+                SELECT stock.*, safetyStock-currentQuantity AS gap
+                FROM (SELECT p.id AS partId, p.part_code AS partCode, p.name AS partName,
+                             i.current_quantity AS currentQuantity,
+                             GREATEST(COALESCE(i.safety_stock,0),COALESCE(p.stock_warning_value,0)) AS safetyStock
+                      FROM inventory i JOIN part p ON p.id=i.part_id
+                      WHERE i.deleted=0 AND p.deleted=0) stock
+                WHERE currentQuantity<safetyStock
+                """;
+        record Queue(String sql, String sort) {}
+        Map<String,Queue> queues = Map.of(
+                "approval", new Queue(orders+"status=1", "orderTime,orderId"),
+                "overdue", new Queue(orders+"status=3 AND expected_delivery_date<DATE(:now)", "expectedDeliveryDate,orderId"),
+                "shortage", new Queue(shortages, "gap DESC,partId"),
+                "discrepancy", new Queue("SELECT * FROM ("+queries.get("reconciliation")+
+                        ") docs WHERE matchStatus='DISCREPANCY'", "orderTime,orderId"));
+        if (!queues.containsKey(kind) || page<1 || page>100000 || size<1 || size>100) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"待办类别或分页参数无效");
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        Map<String,Object> args = Map.of("now",now,"size",size,"offset",(page-1L)*size);
+        Map<String,Long> counts = new LinkedHashMap<>();
+        queues.forEach((name,queue) -> counts.put(name, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ("+queue.sql()+") tasks",args,Long.class)));
+        Queue selected = queues.get(kind);
+        List<Map<String,Object>> items = jdbc.queryForList(selected.sql()+
+                " ORDER BY "+selected.sort()+" LIMIT :size OFFSET :offset",args);
+        if ("discrepancy".equals(kind)) {
+            items = items.stream().map(ReconciliationService::evaluate).toList();
+        }
+        return Map.of("kind",kind,"counts",counts,"total",counts.get(kind),"page",page,
+                "size",size,"items",items,"generatedAt",now);
+    }
+
     private Map<String,Object> query(String kind,int page,int size,String q,String level,boolean legacy) {
         if(!queries.containsKey(kind)||page<1||page>100000||size<1||size>100||q!=null&&q.length()>100
                 ||level!=null&&!level.isBlank()&&!(kind.equals("reconciliation")?Set.of("MATCHED","WAITING","DISCREPANCY"):Set.of("HIGH","MEDIUM","LOW")).contains(level)) {
