@@ -52,6 +52,11 @@ public class ProcurementAnalyticsService {
     /** One snapshot for category totals and the selected page. No order or stock mutations. */
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> todos(String kind, int page, int size) {
+        return todos(kind, page, size, true);
+    }
+
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> todos(String kind, int page, int size, boolean includeAllCounts) {
         String orders = """
                 SELECT id AS orderId, order_number AS orderNumber, order_time AS orderTime,
                        total_amount AS totalAmount, expected_delivery_date AS expectedDeliveryDate,
@@ -80,8 +85,12 @@ public class ProcurementAnalyticsService {
         LocalDateTime now = LocalDateTime.now(clock);
         Map<String,Object> args = Map.of("now",now,"size",size,"offset",(page-1L)*size);
         Map<String,Long> counts = new LinkedHashMap<>();
-        queues.forEach((name,queue) -> counts.put(name, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ("+queue.sql()+") tasks",args,Long.class)));
+        queues.forEach((name, queue) -> {
+            if (includeAllCounts || name.equals(kind)) {
+                counts.put(name, jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM (" + queue.sql() + ") tasks", args, Long.class));
+            }
+        });
         Queue selected = queues.get(kind);
         List<Map<String,Object>> items = jdbc.queryForList(selected.sql()+
                 " ORDER BY "+selected.sort()+" LIMIT :size OFFSET :offset",args);

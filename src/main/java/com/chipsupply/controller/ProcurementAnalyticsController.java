@@ -22,8 +22,9 @@ public class ProcurementAnalyticsController {
     }
     @GetMapping("/control-tower/todos")
     public Result<Map<String,Object>> todos(@RequestParam(defaultValue="approval") String kind,
-            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="20") int size) {
-        return Result.success(analytics.todos(kind,page,size));
+            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="20") int size,
+            @RequestParam(defaultValue="true") boolean includeAllCounts) {
+        return Result.success(analytics.todos(kind,page,size,includeAllCounts));
     }
 
     @GetMapping("/control-tower/reconciliation")

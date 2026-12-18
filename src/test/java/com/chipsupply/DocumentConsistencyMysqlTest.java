@@ -304,6 +304,30 @@ class DocumentConsistencyMysqlTest {
             .andExpect(jsonPath("$.data.counts.discrepancy").value(1))
             .andExpect(jsonPath("$.data.items.length()").value(1))
             .andExpect(jsonPath("$.data.items[0].orderId").value(2));
+        // Count real statements on the transaction's own session, including native pagination.
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            Supplier<Long> selects = () -> jdbc.queryForObject("SHOW SESSION STATUS LIKE 'Com_select'",
+                    (rs, row) -> rs.getLong(2));
+            long start = selects.get();
+            var full = analytics.todos("approval", 2, 1);
+            long afterFull = selects.get();
+            try {
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/v2/control-tower/todos").param("size","1").param("page","2")
+                        .param("includeAllCounts","false"))
+                    .andExpect(MockMvcResultMatchers.status().isOk())
+                    .andExpect(jsonPath("$.data.total").value(2))
+                    .andExpect(jsonPath("$.data.items[0].orderId").value(2))
+                    .andExpect(jsonPath("$.data.counts.approval").value(2))
+                    .andExpect(jsonPath("$.data.counts.overdue").doesNotExist());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            long afterPage = selects.get();
+            assertEquals(2L, full.get("total"));
+            System.out.printf("inbox queries: initial=%d paging=%d%n", afterFull-start, afterPage-afterFull);
+            assertTrue(afterPage-afterFull <= 2 && afterPage-afterFull < afterFull-start);
+        });
         for (String kind:List.of("overdue","shortage","discrepancy")) {
             var row=(Map<?,?>)((List<?>)analytics.todos(kind,1,10).get("items")).get(0);
             switch(kind) {
