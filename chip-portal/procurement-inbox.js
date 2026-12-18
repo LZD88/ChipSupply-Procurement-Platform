@@ -5,6 +5,17 @@ const queues = {
   discrepancy: ['对账异常', '仅列出三单齐备且数量或金额不符的订单。']
 };
 
+// The previous page is supplied only by the current view's pagination buttons.
+export async function readInboxPage(api, kind, page, previous) {
+  const reuse = previous?.kind === kind && Object.keys(queues).every(key =>
+    Number.isFinite(previous.counts?.[key]));
+  const params = new URLSearchParams({kind, page, size:20});
+  if (reuse) params.set('includeAllCounts', 'false');
+  const data = await api('/v2/control-tower/todos?' + params);
+  const counts = {...(reuse ? previous.counts : {}), ...data.counts, [kind]:data.total};
+  return {...data, counts};
+}
+
 export function procurementInbox(data, {escapeHtml: esc, num, money, table, analyticsPagination, issueButton}) {
   const {kind, counts, items} = data;
   const tabs = Object.entries(queues).map(([key, [name]]) =>

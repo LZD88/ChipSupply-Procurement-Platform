@@ -1,4 +1,4 @@
-import {procurementInbox} from './procurement-inbox.js';
+import {procurementInbox, readInboxPage} from './procurement-inbox.js';
 import {recoveryUI} from './recovery.js';
 import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
 'use strict';
@@ -74,9 +74,10 @@ function overviewCircuit() {
   }).join('');
   return `<div class="circuit circuit-animated" aria-hidden="true"><div class="circuit-aura"></div><svg class="circuit-board" viewBox="0 0 560 260" fill="none"><g class="circuit-traces">${routes.map(d=>`<path d="${d}"/>`).join('')}</g><g class="circuit-signals">${routes.map((d,i)=>`<path d="${d}" pathLength="100" style="--signal-delay:-${i*.63}s;--signal-duration:${3.6+(i%3)*.7}s"/>`).join('')}</g><g class="circuit-nodes"><circle cx="20" cy="62" r="3"/><circle cx="44" cy="222" r="3"/><circle cx="540" cy="55" r="3"/><circle cx="520" cy="218" r="3"/></g><g class="chip-assembly"><rect class="chip-halo halo-outer" x="202" y="53" width="156" height="156" rx="29"/><rect class="chip-halo halo-inner" x="213" y="64" width="134" height="134" rx="23"/><g class="chip-pins">${pins}</g><rect class="chip-package" x="224" y="76" width="112" height="112" rx="16"/><rect class="chip-die" x="241" y="93" width="78" height="78" rx="10"/><path class="chip-die-circuit" d="M252 112h11v-8h14m30 48h-12v8h-15M253 151v-16m54-22v16"/><path class="chip-scan" d="M242 94h76"/><text x="280" y="138" class="chip-wordmark" text-anchor="middle">CHIP</text><circle class="chip-core-light" cx="280" cy="155" r="2"/></g></svg></div><button class="motion-toggle hero-motion-toggle" type="button" aria-label="暂停页面动效" aria-pressed="false" title="暂停页面动效"><svg class="motion-pause-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4v8m6-8v8"/></svg><svg class="motion-play-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3 7 5-7 5Z"/></svg><span>暂停动效</span></button>`;
 }
-async function todos() {
-  const data=await api('/v2/control-tower/todos?'+params({kind:state.category || 'approval',page:state.page,size:20}));
-  return procurementInbox(data,{escapeHtml,num,money,table,analyticsPagination,issueButton:recovery.issueButton});
+async function todos(previous) {
+  const data=await readInboxPage(api, state.category || 'approval', state.page, previous);
+  const markup=procurementInbox(data,{escapeHtml,num,money,table,analyticsPagination,issueButton:recovery.issueButton});
+  return {markup, snapshot:{kind:data.kind, counts:data.counts}};
 }
 async function overview() {
   const [dashboard, warnings, trend, orders] = await Promise.all([api('/statistics/dashboard'),api('/inventory/warning'),api('/statistics/monthly-trend'),api('/orders/page?size=5')]);
@@ -229,14 +230,15 @@ function enforceRoleVisibility(){
   if(!hasRole('admin','purchase','agent'))document.querySelectorAll('[data-buy]').forEach(el=>el.remove());
   if(!hasRole('admin','warehouse'))document.querySelectorAll('[data-stock]').forEach(el=>el.remove());
 }
-async function render() {
+async function render(previousInbox) {
   const version=++revision;
   $('#error').hidden=true;
   setConnection('connecting');
   try {
-    const markup=await ({overview,todos,catalog,inventory,orders,suppliers,replenishment,'supplier-risk':supplierRisk,'order-alerts':orderAlerts,reconciliation,'event-traces':eventTraces,audit}[state.view])();
+    const inbox = state.view === 'todos' ? await todos(previousInbox) : null;
+    const markup = inbox ? inbox.markup : await ({overview,catalog,inventory,orders,suppliers,replenishment,'supplier-risk':supplierRisk,'order-alerts':orderAlerts,reconciliation,'event-traces':eventTraces,audit}[state.view])();
     if(version!==revision)return;
-    $('#view').innerHTML=markup; setConnection('online'); enforceRoleVisibility(); bindView(); syncMotionControls();
+    $('#view').innerHTML=markup; setConnection('online'); enforceRoleVisibility(); bindView(inbox?.snapshot); syncMotionControls();
   } catch(e) {if(version===revision){error('数据读取失败：'+e.message+'。请确认 Java 服务与 MySQL 已启动，然后点击刷新。'); setConnection('offline'); $('#view').innerHTML='<div class="empty">数据暂不可用</div>';}}
 }
 function navigate() {
@@ -439,11 +441,11 @@ async function newPart() {
   formTask($('#part-form'),f=>{const body=Object.fromEntries(f);for(const k of ['supplierId','purchasePrice','minOrderQuantity','leadTimeDays','stockWarningValue'])body[k]=Number(body[k]);body.unit='片';body.model=body.manufacturerPartNumber;return api('/parts/create',{method:'POST',body:JSON.stringify(body)});});
 }
 async function run(action){try{await action();}catch(e){error(e.message);}}
-function bindView() {
+function bindView(inboxSnapshot) {
   recovery.bind();
   if($('#search')){let timer;$('#search').oninput=e=>{const value=e.target.value;clearTimeout(timer);timer=setTimeout(async()=>{state.search=value;state.page=1;await render();const input=$('#search');if(input){input.focus();input.setSelectionRange(value.length,value.length);}},450);};}
   document.querySelectorAll('[data-category]').forEach(el=>el.onclick=()=>{state.category=el.dataset.category;state.page=1;render();});
-  document.querySelectorAll('[data-page]').forEach(el=>el.onclick=()=>{state.page=Number(el.dataset.page);render();});
+  document.querySelectorAll('[data-page]').forEach(el=>el.onclick=()=>{state.page=Number(el.dataset.page);render(inboxSnapshot);});
   document.querySelectorAll('[data-part]').forEach(el=>el.onclick=()=>run(()=>partDetails(el.dataset.part)));
   document.querySelectorAll('[data-buy]').forEach(el=>el.onclick=()=>run(()=>newOrder(el.dataset.buy)));
   document.querySelectorAll('[data-order]').forEach(el=>el.onclick=()=>run(()=>orderDetails(el.dataset.order)));
