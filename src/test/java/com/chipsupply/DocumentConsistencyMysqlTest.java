@@ -285,6 +285,39 @@ class DocumentConsistencyMysqlTest {
     private static void assertQuantity(long expected,Map<String,Object> result,String name) {
         assertEquals(0,BigDecimal.valueOf(expected).compareTo(new BigDecimal(result.get(name).toString())),name);
     }
+    @Test void inventoryWarningsMatchInboxAndPreserveSafetyStock() {
+        jdbc.update("UPDATE part SET stock_warning_value=100 WHERE id IN (1,2)");
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity,safety_stock) VALUES(1,60,50),(2,100,100)");
+        var warnings = inventory.getWarningListWithPart();
+        assertEquals(1, warnings.size());
+        var item = warnings.get(0);
+        assertEquals(1L, item.getPartId());
+        assertEquals(50, item.getSafetyStock());
+        assertEquals(100, item.getWarningThreshold());
+        assertEquals(40, item.getStockGap());
+        var tasks = analytics.todos("shortage", 1, 10);
+        assertEquals(1L, tasks.get("total"));
+        var task = (Map<?, ?>) ((List<?>) tasks.get("items")).get(0);
+        assertEquals(item.getStockGap(), ((Number) task.get("gap")).intValue());
+        var stats = new com.chipsupply.controller.StatisticsController(
+                orders, supplierMapper, partMapper, null, null, inventoryMapper).getInventoryStatistics().getData();
+        assertEquals(Map.of("normal", 1L, "warning", 1L), stats.get("statusDistribution"));
+        var check = new com.chipsupply.controller.InventoryController(inventory, null).checkInventory().getData();
+        assertEquals(1L, check.get("warningItems"));
+        assertEquals(1L, check.get("normalItems"));
+
+        jdbc.update("UPDATE part SET deleted=1 WHERE id=1");
+        jdbc.update("UPDATE part SET stock_warning_value=10 WHERE id=2");
+        jdbc.update("UPDATE inventory SET current_quantity=0 WHERE part_id=2");
+        var remaining = inventory.getWarningListWithPart();
+        assertEquals(1, remaining.size());
+        assertEquals(2L, remaining.get(0).getPartId());
+        assertEquals(100, remaining.get(0).getStockGap());
+        assertEquals(1L, inventoryMapper.stockSummary().zeroStock());
+        assertEquals(1L, inventoryMapper.stockSummary().total());
+        assertEquals(1L, analytics.todos("shortage", 1, 10).get("total"));
+    }
+
     @Test void procurementInboxListsOnlyActionableItemsWithGlobalCounts() throws Exception {
         var day=java.time.LocalDate.now();
         addOrder(3,3,day.minusDays(2),10,day);

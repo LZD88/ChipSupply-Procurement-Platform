@@ -17,6 +17,20 @@ import java.util.List;
 @Mapper
 public interface InventoryMapper extends BaseMapper<Inventory> {
 
+    String WARNING_LEVEL = "GREATEST(COALESCE(i.safety_stock,0),COALESCE(p.stock_warning_value,0))";
+    String ACTIVE_STOCK = " FROM inventory i JOIN part p ON p.id=i.part_id WHERE i.deleted=0 AND p.deleted=0";
+
+    @Select("SELECT i.*" + ACTIVE_STOCK + " AND i.current_quantity < " + WARNING_LEVEL
+            + " ORDER BY i.current_quantity, i.id")
+    List<Inventory> selectWarnings();
+
+    record StockSummary(long total, long warning, long zeroStock) {}
+
+    @Select("SELECT COUNT(*) AS total, COUNT(CASE WHEN i.current_quantity < " + WARNING_LEVEL
+            + " THEN 1 END) AS warning, COUNT(CASE WHEN i.current_quantity=0 THEN 1 END) AS zeroStock"
+            + ACTIVE_STOCK)
+    StockSummary stockSummary();
+
     /** 单条 SQL 完成首次建账或累加入库，唯一键竞争也不会丢失增量。 */
     @Insert("""
             INSERT INTO inventory(part_id, current_quantity, safety_stock, last_inbound_time,

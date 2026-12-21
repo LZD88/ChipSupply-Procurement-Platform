@@ -60,6 +60,16 @@ public class InventoryWithPart {
         this.currentQuantity = currentQuantity;
     }
 
+    /** Keep the configured safety stock separate from the effective replenishment threshold. */
+    public int getWarningThreshold() {
+        Integer materialLimit = partDetail == null ? null : partDetail.getStockWarningValue();
+        return Math.max(safetyStock == null ? 0 : safetyStock, materialLimit == null ? 0 : materialLimit);
+    }
+
+    public int getStockGap() {
+        return partDetail == null || currentQuantity == null ? 0 : Math.max(0, getWarningThreshold() - currentQuantity);
+    }
+
     public Integer getSafetyStock() {
         return safetyStock;
     }

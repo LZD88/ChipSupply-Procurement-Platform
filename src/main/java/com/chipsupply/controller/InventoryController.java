@@ -147,23 +147,18 @@ public class InventoryController {
         // 获取所有库存记录
         List<Inventory> allInventory = inventoryService.list();
 
-        // 统计各类状态
-        long totalItems = allInventory.size();
-        long warningItems = allInventory.stream()
-                .filter(inv -> inv.getCurrentQuantity() != null && inv.getSafetyStock() != null
-                        && inv.getCurrentQuantity() <= inv.getSafetyStock())
-                .count();
-        long normalItems = totalItems - warningItems;
-
         // 转换为带芯片物料信息的列表
         List<InventoryWithPart> inventoryWithParts = new ArrayList<>();
         for (Inventory inv : allInventory) {
             InventoryWithPart iwp = inventoryService.getInventoryWithPart(inv.getId());
-            if (iwp != null) {
+            if (iwp != null && iwp.getPartDetail() != null) {
                 inventoryWithParts.add(iwp);
             }
         }
 
+        long totalItems = inventoryWithParts.size();
+        long warningItems = inventoryWithParts.stream().filter(item -> item.getStockGap() > 0).count();
+        long normalItems = totalItems - warningItems;
         Map<String, Object> result = new HashMap<>();
         result.put("totalItems", totalItems);
         result.put("warningItems", warningItems);

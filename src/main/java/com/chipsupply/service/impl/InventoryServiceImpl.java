@@ -151,12 +151,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
 
     @Override
     public List<Inventory> getWarningList() {
-        // 查询库存低于安全库存的记录
-        LambdaQueryWrapper<Inventory> wrapper = new LambdaQueryWrapper<>();
-        wrapper.apply("current_quantity <= safety_stock")
-               .orderByAsc(Inventory::getCurrentQuantity);
-
-        return baseMapper.selectList(wrapper);
+        return baseMapper.selectWarnings();
     }
 
     @Override
@@ -257,11 +252,7 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
 
     @Override
     public List<InventoryWithPart> getWarningListWithPart() {
-        LambdaQueryWrapper<Inventory> wrapper = new LambdaQueryWrapper<>();
-        wrapper.apply("current_quantity <= safety_stock")
-               .orderByAsc(Inventory::getCurrentQuantity);
-
-        List<Inventory> list = baseMapper.selectList(wrapper);
+        List<Inventory> list = getWarningList();
         if (list == null || list.isEmpty()) {
             return new ArrayList<>();
         }

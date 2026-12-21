@@ -149,29 +149,12 @@ public class StatisticsController {
     @Operation(summary = "获取库存预警统计")
     @GetMapping("/inventory")
     public Result<Map<String, Object>> getInventoryStatistics() {
-        List<Inventory> inventories = inventoryMapper.selectList(null);
-
+        InventoryMapper.StockSummary summary = inventoryMapper.stockSummary();
         Map<String, Object> stats = new HashMap<>();
-
-        // 库存状态分布
-        long warningCount = inventories.stream()
-                .filter(inv -> inv.getCurrentQuantity() <= inv.getSafetyStock())
-                .count();
-        long normalCount = inventories.size() - warningCount;
-
-        Map<String, Long> statusDistribution = new HashMap<>();
-        statusDistribution.put("warning", warningCount);
-        statusDistribution.put("normal", normalCount);
-        stats.put("statusDistribution", statusDistribution);
-
-        // 库存为0的产品
-        long zeroStock = inventories.stream()
-                .filter(inv -> inv.getCurrentQuantity() == 0)
-                .count();
-        stats.put("zeroStockCount", zeroStock);
-
-        stats.put("total", inventories.size());
-
+        stats.put("statusDistribution", Map.of("warning", summary.warning(),
+                "normal", summary.total() - summary.warning()));
+        stats.put("zeroStockCount", summary.zeroStock());
+        stats.put("total", summary.total());
         return Result.success(stats);
     }
 
