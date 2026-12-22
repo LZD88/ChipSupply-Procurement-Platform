@@ -1,4 +1,5 @@
 import {procurementInbox, readInboxPage} from './procurement-inbox.js';
+import {orderSubmission, selectOrderPart} from './order-submission.js';
 import {recoveryUI} from './recovery.js';
 import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
 'use strict';
@@ -44,6 +45,7 @@ async function api(path, options={}) {
   return result.data;
 }
 const receiptRequests = receiptBatchSubmission(api);
+const orderRequests = orderSubmission(api);
 async function allPages(path) {
   const list=[]; let page=1;
   for (;;) { const result=await api(path+(path.includes('?')?'&':'?')+'current='+page+'&size=100'); list.push(...result.records); if(page>=result.pages || !result.records.length) break; page++; }
@@ -254,14 +256,29 @@ function formTask(form, action) {
   form.addEventListener('submit',async event=>{event.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;form.querySelector('.form-error').textContent='';try{await action(new FormData(form));$('#modal').close();toast('操作成功，数据已更新');await render();}catch(e){form.querySelector('.form-error').textContent=e.message;}finally{button.disabled=false;}});
 }
 async function newOrder(id, suggestedQuantity) {
-  state.parts=await allPages('/parts/page');
-  if(!state.parts.length){toast('请先新建芯片物料');return;}
-  const p=state.parts.find(p=>String(p.id)===String(id))||state.parts[0];
-  modal('新建芯片采购单',`<p class="notice">选择物料与数量，提交后生成待审核采购单。</p><form id="order-form"><div class="form-grid section-gap"><label class="full">芯片物料 / 供应商<select name="partId" id="order-part">${state.parts.map(x=>`<option value="${x.id}" ${x.id===p.id?'selected':''}>${escapeHtml(x.name)} · ${escapeHtml(x.model)} · ${escapeHtml(supplier(x.supplierId))}</option>`).join('')}</select></label><label>采购数量（片）<input name="quantity" id="order-qty" type="number" min="${p.minOrderQuantity||1}" step="1" required value="${p.minOrderQuantity||100}"></label><label>单价（元 / 片）<input name="unitPrice" id="order-price" type="number" min="0.01" step="0.01" required value="${p.purchasePrice}"></label><label class="full">预计交货日期<input name="expectedDeliveryDate" id="order-date" type="date" required></label><label class="full">采购说明<textarea name="remark" maxlength="500" placeholder="例如：嵌入式系统课程 / 第三组实验"></textarea></label></div><p id="order-hint" class="muted section-gap"></p><p class="form-error" role="alert"></p><div class="form-actions"><strong id="order-total"></strong><button type="submit" class="primary">提交采购申请 →</button></div></form>`);
-  function updatePart(){const item=state.parts.find(x=>String(x.id)===$('#order-part').value);$('#order-qty').min=item.minOrderQuantity||1;$('#order-qty').value=suggestedQuantity&&String(item.id)===String(id)?suggestedQuantity:(item.minOrderQuantity||1);$('#order-price').value=item.purchasePrice;const date=new Date();date.setDate(date.getDate()+(item.leadTimeDays||7));$('#order-date').value=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');$('#order-hint').textContent=`MOQ ${item.minOrderQuantity||1} 片 · ${item.packageType||'未设置封装'} · 标准交期 ${item.leadTimeDays||7} 天${suggestedQuantity?' · 已带入智能补货建议':''}`;updateTotal();}
+  const user = state.user;
+  if (!user) return showLogin();
+  const parts = await allPages('/parts/page');
+  if (state.user?.id !== user.id) return;
+  const p = selectOrderPart(parts, id);
+  if (!p) {
+    if ($('#modal').open) $('#modal').close();
+    error(id == null ? '请先新建芯片物料' : '指定物料已失效或不可用，请刷新后重新选择。');
+    return;
+  }
+  modal('新建芯片采购单',`<p class="notice">选择物料与数量，提交后生成待审核采购单。</p><form id="order-form"><div class="form-grid section-gap"><label class="full">芯片物料 / 供应商<select name="partId" id="order-part">${parts.map(x=>`<option value="${x.id}" ${x.id===p.id?'selected':''}>${escapeHtml(x.name)} · ${escapeHtml(x.model)} · ${escapeHtml(supplier(x.supplierId))}</option>`).join('')}</select></label><label>采购数量（片）<input name="quantity" id="order-qty" type="number" min="${p.minOrderQuantity||1}" step="1" required value="${p.minOrderQuantity||100}"></label><label>单价（元 / 片）<input name="unitPrice" id="order-price" type="number" min="0.01" step="0.01" required value="${p.purchasePrice}"></label><label class="full">预计交货日期<input name="expectedDeliveryDate" id="order-date" type="date" required></label><label class="full">采购说明<textarea name="remark" maxlength="500" placeholder="例如：嵌入式系统课程 / 第三组实验"></textarea></label></div><p id="order-hint" class="muted section-gap"></p><p class="form-error" role="alert"></p><div class="form-actions"><strong id="order-total"></strong><button type="submit" class="primary">提交采购申请 →</button></div></form>`);
+  function updatePart(){const item=parts.find(x=>String(x.id)===$('#order-part').value);$('#order-qty').min=item.minOrderQuantity||1;$('#order-qty').value=suggestedQuantity&&String(item.id)===String(id)?suggestedQuantity:(item.minOrderQuantity||1);$('#order-price').value=item.purchasePrice;const date=new Date();date.setDate(date.getDate()+(item.leadTimeDays||7));$('#order-date').value=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');$('#order-hint').textContent=`MOQ ${item.minOrderQuantity||1} 片 · ${item.packageType||'未设置封装'} · 标准交期 ${item.leadTimeDays||7} 天${suggestedQuantity?' · 已带入智能补货建议':''}`;updateTotal();}
   function updateTotal(){$('#order-total').textContent='合计 '+money(Number($('#order-qty').value)*Number($('#order-price').value));}
   $('#order-part').onchange=updatePart;$('#order-qty').oninput=updateTotal;$('#order-price').oninput=updateTotal;updatePart();
-  formTask($('#order-form'),async f=>api('/orders/create',{method:'POST',body:JSON.stringify({orderNumber:'CL-'+Date.now()+'-'+crypto.randomUUID().slice(0,6),status:1,expectedDeliveryDate:f.get('expectedDeliveryDate'),remark:f.get('remark'),orderDetail:[{partId:Number(f.get('partId')),quantity:Number(f.get('quantity')),unitPrice:Number(f.get('unitPrice'))}]})}));
+  formTask($('#order-form'), async fields => {
+    if (state.user?.id !== user.id) throw new Error('登录信息已变化，请重新打开采购单。');
+    const draft = {
+      status: 1, expectedDeliveryDate: fields.get('expectedDeliveryDate'), remark: fields.get('remark'),
+      orderDetail: [{partId: Number(fields.get('partId')), quantity: Number(fields.get('quantity')),
+        unitPrice: Number(fields.get('unitPrice'))}],
+    };
+    await orderRequests.submit(user.id, draft);
+  });
 }
 async function partDetails(id) {
   const p=await api('/parts/get/'+id);
@@ -472,7 +489,7 @@ function initLoginAnimation(){
   });
 }
 function showLogin(){
-  if ($('#receipt-batch-form') && $('#modal').open) $('#modal').close();
+  if (($('#receipt-batch-form') || $('#order-form')) && $('#modal').open) $('#modal').close();
   state.user=null;$('#login-screen').hidden=false;$('#logout').hidden=true;closeAccountMenu();$('#account-toggle').disabled=true;$('#top-user').textContent='未登录';$('#top-role').textContent='工作账号';$('#top-avatar').textContent='—';$('#account-username').textContent='—';initLoginAnimation();
   if(loginAnimation&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)loginAnimation.play();
   const remembered=localStorage.getItem(rememberedAccountKey);
