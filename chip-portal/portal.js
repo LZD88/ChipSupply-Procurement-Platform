@@ -1,4 +1,5 @@
 import {procurementInbox, readInboxPage} from './procurement-inbox.js';
+import {linkedOrder, openLinkedOrder} from './order-route.js';
 import {orderSubmission, selectOrderPart} from './order-submission.js';
 import {recoveryUI} from './recovery.js';
 import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
@@ -243,13 +244,24 @@ async function render(previousInbox) {
     $('#view').innerHTML=markup; setConnection('online'); enforceRoleVisibility(); bindView(inbox?.snapshot); syncMotionControls();
   } catch(e) {if(version===revision){error('数据读取失败：'+e.message+'。请确认 Java 服务与 MySQL 已启动，然后点击刷新。'); setConnection('offline'); $('#view').innerHTML='<div class="empty">数据暂不可用</div>';}}
 }
-function navigate() {
-  state.view=location.hash.slice(1) in labels?location.hash.slice(1):'overview';
+async function navigate() {
+  const hash = location.hash;
+  const target = linkedOrder(hash);
+  const user = state.user;
+  if (!user) return;
+  const view = target ? 'orders' : hash.slice(1);
+  state.view = Object.hasOwn(labels, view) ? view : 'overview';
   state.page=1;state.search='';state.category='';state.status='';
   document.querySelectorAll('[data-nav]').forEach(a=>a.classList.toggle('active',a.dataset.nav===state.view));
   $('#page-title').innerHTML=labels[state.view][0]+'<span class="title-dot">.</span>';
   $('#breadcrumb').textContent=labels[state.view][0];$('#page-description').textContent=labels[state.view][1];
-  render();
+  const ready = render();
+  if (!target) return;
+  const version = revision;
+  const current = () => state.user === user && revision === version && location.hash === hash;
+  await ready;
+  await openLinkedOrder(target, current, orderDetails, error);
+  if (current()) history.replaceState(history.state, '', '#orders');
 }
 function modal(title, markup) {$('#modal-title').textContent=title;$('#modal-body').innerHTML=markup;if(!$('#modal').open)$('#modal').showModal();}
 function formTask(form, action) {
@@ -286,7 +298,7 @@ async function partDetails(id) {
   if($('#detail-buy'))$('#detail-buy').onclick=()=>run(()=>newOrder(id));
   $('#quote-link').onclick=async()=>{const url='/quotes/'+encodeURIComponent(p.partCode)+'.html';const response=await fetch(url,{method:'HEAD'});if(response.ok)window.open(url,'_blank','noopener');else toast('该物料没有报价快照，可在采购单中填写实际单价');};
 }
-async function orderDetails(id) {
+async function orderDetails(id, current = () => true) {
   const o=await api('/orders/get/'+id);
   const transitionOptions=hasRole('admin','purchase')?await api('/orders/'+id+'/allowed-transitions'):[];
   const showProgress = [3, 4].includes(Number(o.status)) && hasRole('admin','purchase','warehouse','auditor');
@@ -297,6 +309,7 @@ async function orderDetails(id) {
     ? `<div class="form-actions"><button class="${Number(o.status) === 3 && hasRole('admin','warehouse') ? 'primary' : 'secondary'}" id="open-receipt-batches" type="button">${Number(o.status) === 3 && hasRole('admin','warehouse') ? '登记分批收货' : '查看收货记录'} →</button></div>`
     : '';
   const statusForm=transitions.length?`<form id="status-form"><div class="form-grid"><label>流转至下一状态<select name="status">${transitions.map(s=>`<option value="${s.code}">${escapeHtml(s.description)}</option>`).join('')}</select></label>${transitions.some(s=>Number(s.code)===4)?'<label data-inbound-location hidden>入库库位<input name="warehouseLocation" maxlength="100" placeholder="例如：A-01-03"></label>':''}</div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">流转到“已入库”时必须填写库位，订单明细会在同一事务中自动增加库存。</small><button class="primary" type="submit">确认流转</button></div></form>`:'<p class="notice section-gap">当前状态没有可执行的下一步，或你的角色只有查看权限。</p>';
+  if (!current()) return;
   modal('采购单 '+o.orderNumber,`<div class="form-actions">${pill(o.status)}<strong>${money(o.totalAmount)}</strong></div>${table(['物料','数量','单价','小计'],(o.orderDetail||[]).map(d=>`<tr><td>${partLabel(d.partDetail)}</td><td>${num(d.quantity)} 片</td><td>${money(d.unitPrice)}</td><td>${money(d.subtotal)}</td></tr>`))}<dl class="spec-list"><div><dt>预计交货</dt><dd>${escapeHtml(o.expectedDeliveryDate||'未设置')}</dd></div><div><dt>备注</dt><dd>${escapeHtml(o.remark||'无')}</dd></div></dl>${receiptAction}${transitions.length || !receiptAction ? statusForm : ''}`);
   if($('#status-form')){
     const statusSelect=$('#status-form [name=status]'), locationInput=$('#status-form [name=warehouseLocation]'), locationLabel=$('[data-inbound-location]');
