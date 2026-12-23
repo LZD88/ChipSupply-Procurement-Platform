@@ -7,12 +7,7 @@ import com.chipsupply.service.PurchaseOrderService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.util.Map;
 import java.util.List;
@@ -31,14 +26,12 @@ class OrderIdempotencyServiceTest {
         PurchaseOrderWithDetails request = order("PO-001");
         PurchaseOrderWithDetails stored = order("PO-001");
         stored.setId(77L);
-        when(jdbc.update(startsWith("INSERT INTO api_idempotency"), any(Object[].class)))
-                .thenThrow(new DuplicateKeyException("duplicate"));
         when(jdbc.queryForMap(anyString(), eq("agent-order:12345678"))).thenReturn(Map.of(
-                "request_hash", sha256(mapper, request),
+                "resource_type","PURCHASE_ORDER","request_hash", sha256(mapper, request),
                 "response_json", json(mapper, stored),
                 "status", "COMPLETED"));
 
-        OrderIdempotencyService service = new OrderIdempotencyService(jdbc, orders, mapper, new SimpleMeterRegistry(), txManager());
+        OrderIdempotencyService service = new OrderIdempotencyService(jdbc, orders, mapper, new SimpleMeterRegistry());
         OrderIdempotencyService.Outcome outcome = service.create("agent-order:12345678", request);
 
         assertTrue(outcome.replayed());
@@ -50,12 +43,10 @@ class OrderIdempotencyServiceTest {
     void sameKeyWithDifferentPayloadIsRejected() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         PurchaseOrderService orders = mock(PurchaseOrderService.class);
-        when(jdbc.update(startsWith("INSERT INTO api_idempotency"), any(Object[].class)))
-                .thenThrow(new DuplicateKeyException("duplicate"));
         when(jdbc.queryForMap(anyString(), anyString())).thenReturn(Map.of(
-                "request_hash", "different-hash", "response_json", "{}", "status", "COMPLETED"));
+                "resource_type","PURCHASE_ORDER","request_hash", "different-hash", "response_json", "{}", "status", "COMPLETED"));
         OrderIdempotencyService service = new OrderIdempotencyService(
-                jdbc, orders, new ObjectMapper().findAndRegisterModules(), new SimpleMeterRegistry(), txManager());
+                jdbc, orders, new ObjectMapper().findAndRegisterModules(), new SimpleMeterRegistry());
 
         assertThrows(BusinessException.class,
                 () -> service.create("agent-order:12345678", order("PO-002")));
@@ -68,7 +59,7 @@ class OrderIdempotencyServiceTest {
         PurchaseOrderService orders = mock(PurchaseOrderService.class);
         ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
         OrderIdempotencyService service = new OrderIdempotencyService(
-                jdbc, orders, mapper, new SimpleMeterRegistry(), txManager());
+                jdbc, orders, mapper, new SimpleMeterRegistry());
 
         when(jdbc.queryForList(anyString(), eq("agent-order:absent1"))).thenReturn(List.of());
         assertEquals("ABSENT", service.lookup("agent-order:absent1").status());
@@ -102,11 +93,4 @@ class OrderIdempotencyServiceTest {
         } catch (Exception exception) { throw new RuntimeException(exception); }
     }
 
-    private PlatformTransactionManager txManager() {
-        return new PlatformTransactionManager() {
-            public TransactionStatus getTransaction(TransactionDefinition definition) { return new SimpleTransactionStatus(); }
-            public void commit(TransactionStatus status) { }
-            public void rollback(TransactionStatus status) { }
-        };
-    }
 }

@@ -1,0 +1,105 @@
+package com.chipsupply;
+
+import com.chipsupply.common.exception.BusinessException;
+import com.chipsupply.entity.*;
+import com.chipsupply.service.OrderIdempotencyService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringJUnitConfig(OrderRecoveryMysqlTest.Config.class)
+@EnabledIfEnvironmentVariable(named="CHIP_TEST_DB_URL", matches=".*chip_reliability_test_[0-9a-f]{12}.*")
+class OrderRecoveryMysqlTest {
+    @Configuration
+    @Import({DocumentConsistencyMysqlTest.Config.class, OrderIdempotencyService.class})
+    static class Config {
+        @Bean SimpleMeterRegistry registry() { return new SimpleMeterRegistry(); }
+    }
+
+    @Autowired OrderIdempotencyService service;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper mapper;
+    final String key = "order:" + UUID.randomUUID();
+    final String number = "PO-" + UUID.randomUUID();
+    long part;
+    long user;
+
+    @BeforeEach void setup() {
+        jdbc.update("INSERT INTO part(part_code,name,purchase_price,min_order_quantity) VALUES(?,?,2,1)", number,number);
+        part = jdbc.queryForObject("SELECT id FROM part WHERE part_code=?",Long.class,number);
+        jdbc.update("INSERT INTO user(username,password) VALUES(?,UUID())",number);
+        user = jdbc.queryForObject("SELECT id FROM user WHERE username=?",Long.class,number);
+    }
+    PurchaseOrderWithDetails draft() {
+        var o = new PurchaseOrderWithDetails();
+        o.setOrderNumber(number);
+        o.setCreatedBy(user);
+        var item = new OrderDetailWithPart();
+        item.setPartId(part);
+        item.setQuantity(10);
+        item.setUnitPrice(new BigDecimal("2.00"));
+        o.setOrderDetail(List.of(item));
+        return o;
+    }
+    void interrupted() throws Exception {
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(draft())));
+        jdbc.update("""
+                INSERT INTO api_idempotency(idempotency_key,request_hash,status,resource_type,expires_at)
+                VALUES(?,?,'PROCESSING','PURCHASE_ORDER',NOW()+INTERVAL 1 DAY)
+                """, key, hash);
+    }
+    void expire() {
+        jdbc.update("UPDATE api_idempotency SET updated_at=NOW()-INTERVAL 3 MINUTE WHERE idempotency_key=?",key);
+    }
+    @Test void interruptedReservationCanOnlyBeRecoveredOnce() throws Exception {
+        interrupted();
+        assertThrows(BusinessException.class, () -> service.create(key,draft()));
+        expire();
+        var pool = Executors.newFixedThreadPool(2);
+        var barrier = new CyclicBarrier(2);
+        try {
+            Callable<OrderIdempotencyService.Outcome> task = () -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return service.create(key,draft());
+            };
+            var a = pool.submit(task);
+            var b = pool.submit(task);
+            var first = a.get(10, TimeUnit.SECONDS);
+            var second = b.get(10, TimeUnit.SECONDS);
+            assertNotEquals(first.replayed(),second.replayed());
+            assertEquals(first.order().getId(),second.order().getId());
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM purchase_order WHERE order_number=?",Integer.class,number));
+            assertEquals(first.order().getId(),service.lookup(key).order().getId());
+        } finally { pool.shutdownNow(); }
+    }
+    @Test void matchingCommittedOrderIsReconciledButChangedContentIsRejected() throws Exception {
+        interrupted();
+        expire();
+        var existing = service.create(null,draft()).order();
+        var changed = draft();
+        changed.setRemark("new");
+        assertThrows(BusinessException.class, () -> service.create(key,changed));
+        jdbc.update("UPDATE order_detail SET quantity=8 WHERE order_id=?",existing.getId());
+        assertThrows(BusinessException.class, () -> service.create(key,draft()));
+        jdbc.update("UPDATE order_detail SET quantity=10 WHERE order_id=?",existing.getId());
+        assertEquals(existing.getId(),service.create(key,draft()).order().getId());
+        assertEquals("COMPLETED",service.lookup(key).status());
+    }
+    @Test void failedCreationLeavesNoReservation() {
+        var invalid = draft();
+        invalid.getOrderDetail().get(0).setQuantity(0);
+        assertThrows(BusinessException.class, () -> service.create(key,invalid));
+        assertEquals("ABSENT",service.lookup(key).status());
+        assertFalse(service.create(key,draft()).replayed());
+    }
+}
