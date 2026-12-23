@@ -80,6 +80,8 @@ public interface InventoryService extends IService<Inventory> {
      */
     Page<InventoryWithPart> pageInventoriesWithPart(Page<Inventory> page, String partName, String warehouseLocation);
 
+    Page<InventoryWithPart> pageInventoriesWithPart(Page<Inventory> page, String partName, String warehouseLocation, boolean warningOnly);
+
     /**
      * 获取库存预警列表（含芯片物料信息）
      *

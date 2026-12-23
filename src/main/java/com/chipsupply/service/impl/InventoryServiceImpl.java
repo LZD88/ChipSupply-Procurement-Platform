@@ -186,10 +186,25 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
 
     @Override
     public Page<InventoryWithPart> pageInventoriesWithPart(Page<Inventory> page, String partName, String warehouseLocation) {
+        return pageInventoriesWithPart(page, partName, warehouseLocation, false);
+    }
+
+    @Override
+    public Page<InventoryWithPart> pageInventoriesWithPart(Page<Inventory> page, String partName,
+                                                          String warehouseLocation, boolean warningOnly) {
         LambdaQueryWrapper<Inventory> wrapper = new LambdaQueryWrapper<>();
 
         Map<Long, Part> matchedPartMap = null;
-        if (StringUtils.hasText(partName)) {
+        if (warningOnly) {
+            String filter = "EXISTS (SELECT 1 FROM part p WHERE p.id=inventory.part_id AND p.deleted=0 "
+                    + "AND inventory.current_quantity < " + InventoryMapper.WARNING_LEVEL.replace("i.", "inventory.");
+            if (StringUtils.hasText(partName)) {
+                wrapper.apply(filter + " AND (p.name LIKE {0} OR p.model LIKE {0} OR p.part_code LIKE {0}"
+                        + " OR p.manufacturer_part_number LIKE {0}))", "%" + partName.trim() + "%");
+            } else {
+                wrapper.apply(filter + ")");
+            }
+        } else if (StringUtils.hasText(partName)) {
             LambdaQueryWrapper<Part> partFilter = new LambdaQueryWrapper<>();
             partFilter.and(w -> w.like(Part::getName, partName)
                     .or().like(Part::getModel, partName)
@@ -208,7 +223,8 @@ public class InventoryServiceImpl extends ServiceImpl<InventoryMapper, Inventory
             wrapper.apply(LOCATION_FILTER, "%" + warehouseLocation + "%");
         }
 
-        wrapper.orderByDesc(Inventory::getCreateTime);
+        if (warningOnly) wrapper.orderByAsc(Inventory::getCurrentQuantity, Inventory::getId);
+        else wrapper.orderByDesc(Inventory::getCreateTime);
 
         Page<Inventory> result = baseMapper.selectPage(page, wrapper);
 

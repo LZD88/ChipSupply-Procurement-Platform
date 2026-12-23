@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {orderPartPage} from './order-submission.js';
+import {orderPartPage, inventoryPage} from './order-submission.js';
 
 test('ten thousand parts load one page, one exact item or one search page per action', async () => {
   const calls = [];
@@ -19,4 +19,12 @@ test('ten thousand parts load one page, one exact item or one search page per ac
   assert.equal((await orderPartPage(api,{id:10000})).records[0].id,10000);
   assert.equal((await orderPartPage(api,{name:'芯片 9',current:2})).records[0].id,909);
   assert.equal(calls.length,3);
+});
+test('warning search and paging use a single request',async () => {
+  const calls = [];
+  await inventoryPage(url=>calls.push(new URL(url,'https://erp.invalid')),
+    {warningOnly:true,page:3,search:'ESP 32'});
+  assert.equal(calls.length,1);
+  assert.deepEqual(Object.fromEntries(calls[0].searchParams),
+    {warningOnly:'true',current:'3',size:'10',partName:'ESP 32'});
 });

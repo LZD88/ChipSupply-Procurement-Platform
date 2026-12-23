@@ -60,9 +60,10 @@ public class InventoryController {
             @Parameter(description = "当前页码") @RequestParam(defaultValue = "1") Long current,
             @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") Long size,
             @Parameter(description = "物料名称") @RequestParam(required = false) String partName,
-            @Parameter(description = "仓库位置") @RequestParam(required = false) String warehouseLocation) {
+            @Parameter(description = "仓库位置") @RequestParam(required = false) String warehouseLocation,
+            @RequestParam(defaultValue = "false") boolean warningOnly) {
         Page<Inventory> page = new Page<>(current, size);
-        Page<InventoryWithPart> result = inventoryService.pageInventoriesWithPart(page, partName, warehouseLocation);
+        Page<InventoryWithPart> result = inventoryService.pageInventoriesWithPart(page, partName, warehouseLocation, warningOnly);
         return Result.success(PageResult.from(result));
     }
 
