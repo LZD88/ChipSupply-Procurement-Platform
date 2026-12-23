@@ -80,3 +80,17 @@ export function selectOrderPart(parts, id) {
   if (id == null) return parts[0] ?? null;
   return parts.find(part => String(part.id) === String(id)) ?? null;
 }
+
+// Targeted replenishment never needs the catalog. Manual selection reads one page at a time.
+export async function orderPartPage(api, {id, name = '', current = 1} = {}) {
+  if (id != null) {
+    let part;
+    try { part = await api('/parts/get/' + encodeURIComponent(id)); }
+    catch (error) {
+      if (error.status !== 404 && error.code !== 602) throw error;
+    }
+    const selected = part && selectOrderPart([part], id);
+    return {records: selected ? [selected] : [], current: 1, pages: 1};
+  }
+  return api('/parts/page?' + new URLSearchParams({current, size: 20, name: name.trim()}));
+}

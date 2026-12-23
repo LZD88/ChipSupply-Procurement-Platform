@@ -1,6 +1,6 @@
 import {procurementInbox, readInboxPage} from './procurement-inbox.js';
 import {linkedOrder, openLinkedOrder} from './order-route.js';
-import {orderSubmission, selectOrderPart} from './order-submission.js';
+import {orderSubmission, selectOrderPart, orderPartPage} from './order-submission.js';
 import {recoveryUI} from './recovery.js';
 import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
 'use strict';
@@ -270,7 +270,8 @@ function formTask(form, action) {
 async function newOrder(id, suggestedQuantity) {
   const user = state.user;
   if (!user) return showLogin();
-  const parts = await allPages('/parts/page');
+  const firstPage = await orderPartPage(api, {id});
+  let parts = firstPage.records;
   if (state.user?.id !== user.id) return;
   const p = selectOrderPart(parts, id);
   if (!p) {
@@ -278,12 +279,74 @@ async function newOrder(id, suggestedQuantity) {
     error(id == null ? '请先新建芯片物料' : '指定物料已失效或不可用，请刷新后重新选择。');
     return;
   }
-  modal('新建芯片采购单',`<p class="notice">选择物料与数量，提交后生成待审核采购单。</p><form id="order-form"><div class="form-grid section-gap"><label class="full">芯片物料 / 供应商<select name="partId" id="order-part">${parts.map(x=>`<option value="${x.id}" ${x.id===p.id?'selected':''}>${escapeHtml(x.name)} · ${escapeHtml(x.model)} · ${escapeHtml(supplier(x.supplierId))}</option>`).join('')}</select></label><label>采购数量（片）<input name="quantity" id="order-qty" type="number" min="${p.minOrderQuantity||1}" step="1" required value="${p.minOrderQuantity||100}"></label><label>单价（元 / 片）<input name="unitPrice" id="order-price" type="number" min="0.01" step="0.01" required value="${p.purchasePrice}"></label><label class="full">预计交货日期<input name="expectedDeliveryDate" id="order-date" type="date" required></label><label class="full">采购说明<textarea name="remark" maxlength="500" placeholder="例如：嵌入式系统课程 / 第三组实验"></textarea></label></div><p id="order-hint" class="muted section-gap"></p><p class="form-error" role="alert"></p><div class="form-actions"><strong id="order-total"></strong><button type="submit" class="primary">提交采购申请 →</button></div></form>`);
-  function updatePart(){const item=parts.find(x=>String(x.id)===$('#order-part').value);$('#order-qty').min=item.minOrderQuantity||1;$('#order-qty').value=suggestedQuantity&&String(item.id)===String(id)?suggestedQuantity:(item.minOrderQuantity||1);$('#order-price').value=item.purchasePrice;const date=new Date();date.setDate(date.getDate()+(item.leadTimeDays||7));$('#order-date').value=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');$('#order-hint').textContent=`MOQ ${item.minOrderQuantity||1} 片 · ${item.packageType||'未设置封装'} · 标准交期 ${item.leadTimeDays||7} 天${suggestedQuantity?' · 已带入智能补货建议':''}`;updateTotal();}
+  modal('新建芯片采购单',`<p class="notice">选择物料与数量，提交后生成待审核采购单。</p><form id="order-form"><div class="form-grid section-gap"><label>查找物料<input id="order-search" type="search" autocomplete="off" placeholder="名称、物料编码或型号"></label>
+  <label style="min-width:0">芯片物料 / 供应商<select name="partId" id="order-part" required></select></label>
+  <div class="full pagination" style="padding:0;border:0"><button type="button" class="secondary" id="part-prev">上一页</button><span id="part-page" aria-live="polite"></span><button type="button" class="secondary" id="part-next">下一页</button></div><label>采购数量（片）<input name="quantity" id="order-qty" type="number" min="${p.minOrderQuantity||1}" step="1" required value="${p.minOrderQuantity||100}"></label><label>单价（元 / 片）<input name="unitPrice" id="order-price" type="number" min="0.01" step="0.01" required value="${p.purchasePrice}"></label><label class="full">预计交货日期<input name="expectedDeliveryDate" id="order-date" type="date" required></label><label class="full">采购说明<textarea name="remark" maxlength="500" placeholder="例如：嵌入式系统课程 / 第三组实验"></textarea></label></div><p id="order-hint" class="muted section-gap"></p><p class="form-error" role="alert"></p><div class="form-actions"><strong id="order-total"></strong><button type="submit" class="primary">提交采购申请 →</button></div></form>`);
+  const form = $('#order-form'), select = $('#order-part'), search = $('#order-search');
+  const prev = $('#part-prev'), next = $('#part-next'), label = $('#part-page');
+  let page = 1, sequence = 0, timer;
+  function display(result, initial = false) {
+    parts = result.records;
+    page = result.current;
+    select.replaceChildren(...parts.map(x => new Option(
+      x.name + ' · ' + x.model + ' · ' + supplier(x.supplierId), String(x.id))));
+    if (!initial || !parts.length) select.add(new Option(parts.length ? '请选择物料' : '没有匹配的物料', ''), 0);
+    select.selectedIndex = 0;
+    select.disabled = false;
+    next.textContent = '下一页';
+    next.onclick = () => changePage(page + 1);
+    prev.disabled = page <= 1;
+    next.disabled = page >= result.pages;
+    label.textContent = initial && id != null ? '已选指定物料' : '第 '+page+' / '+Math.max(1,result.pages)+' 页';
+    updatePart();
+  }
+  function changePage(current, delay = 0) {
+    clearTimeout(timer);
+    const turn = ++sequence;
+    const active = () => turn === sequence && form.isConnected && $('#modal').open && state.user?.id === user.id;
+    parts = [];
+    select.replaceChildren(new Option('正在查找…', ''));
+    select.disabled = prev.disabled = next.disabled = true;
+    label.textContent = '正在查找…';
+    updatePart();
+    timer = setTimeout(async () => {
+      if (!active()) return;
+      try {
+        const result = await orderPartPage(api, {name: search.value, current});
+        if (active()) display(result);
+      } catch {
+        if (active()) {
+          label.textContent = '查询失败，请重试';
+          next.textContent = '重试';
+          next.disabled = false;
+          next.onclick = () => changePage(current);
+          select.replaceChildren(new Option('查询失败', ''));
+        }
+      }
+    }, delay);
+  }
+  search.oncompositionstart = () => { clearTimeout(timer); ++sequence; };
+  search.oncompositionend = () => changePage(1, 250);
+  search.oninput = event => { if (!event.isComposing) changePage(1, 250); };
+  search.onkeydown = event => {
+    if (!event.isComposing && event.key === 'Enter') { event.preventDefault(); changePage(1); }
+  };
+  prev.onclick = () => changePage(page-1);
+  function updatePart(){
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = !select.value;
+    if (!select.value) {
+      $('#order-qty').value = $('#order-price').value = $('#order-date').value = '';
+      $('#order-hint').textContent = '选择物料后带入起订量、价格和交期';
+      $('#order-total').textContent = '';
+      return;
+    }
+    const item=parts.find(x=>String(x.id)===$('#order-part').value);$('#order-qty').min=item.minOrderQuantity||1;$('#order-qty').value=suggestedQuantity&&String(item.id)===String(id)?suggestedQuantity:(item.minOrderQuantity||1);$('#order-price').value=item.purchasePrice;const date=new Date();date.setDate(date.getDate()+(item.leadTimeDays||7));$('#order-date').value=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');$('#order-hint').textContent=`MOQ ${item.minOrderQuantity||1} 片 · ${item.packageType||'未设置封装'} · 标准交期 ${item.leadTimeDays||7} 天${suggestedQuantity&&String(item.id)===String(id)?' · 已带入智能补货建议':''}`;updateTotal();}
   function updateTotal(){$('#order-total').textContent='合计 '+money(Number($('#order-qty').value)*Number($('#order-price').value));}
-  $('#order-part').onchange=updatePart;$('#order-qty').oninput=updateTotal;$('#order-price').oninput=updateTotal;updatePart();
+  $('#order-part').onchange=updatePart;$('#order-qty').oninput=updateTotal;$('#order-price').oninput=updateTotal;display(firstPage, true);
   formTask($('#order-form'), async fields => {
     if (state.user?.id !== user.id) throw new Error('登录信息已变化，请重新打开采购单。');
+    if (!fields.get('partId') || !selectOrderPart(parts, fields.get('partId'))) throw new Error('请先选择物料。');
     const draft = {
       status: 1, expectedDeliveryDate: fields.get('expectedDeliveryDate'), remark: fields.get('remark'),
       orderDetail: [{partId: Number(fields.get('partId')), quantity: Number(fields.get('quantity')),

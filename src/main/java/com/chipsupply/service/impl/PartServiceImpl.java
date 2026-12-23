@@ -36,7 +36,7 @@ public class PartServiceImpl extends ServiceImpl<PartMapper, Part> implements Pa
             wrapper.eq(Part::getSupplierId, supplierId);
         }
 
-        wrapper.orderByDesc(Part::getCreateTime);
+        wrapper.orderByDesc(Part::getCreateTime, Part::getId);
 
         return baseMapper.selectPage(page, wrapper);
     }

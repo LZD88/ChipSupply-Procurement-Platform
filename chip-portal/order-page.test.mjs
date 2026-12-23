@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {orderPartPage} from './order-submission.js';
+
+test('ten thousand parts load one page, one exact item or one search page per action', async () => {
+  const calls = [];
+  const catalog = Array.from({length:10000}, (_, i) => ({id: i+1, name: '芯片 '+(i+1)}));
+  async function api(path) {
+    calls.push(path);
+    if (path.startsWith('/parts/get/')) return catalog[Number(path.split('/').pop())-1];
+    const q = new URL(path, 'https://erp.invalid').searchParams;
+    const matches = catalog.filter(p => p.name.includes(q.get('name')));
+    const size = Number(q.get('size')), start = (Number(q.get('current'))-1)*size;
+    return {current:Number(q.get('current')), records: matches.slice(start, start+size), pages: Math.ceil(matches.length/size)};
+  }
+  const first = await orderPartPage(api);
+  assert.equal(first.records.length,20);
+  assert.equal(first.pages,500);
+  assert.equal((await orderPartPage(api,{id:10000})).records[0].id,10000);
+  assert.equal((await orderPartPage(api,{name:'芯片 9',current:2})).records[0].id,909);
+  assert.equal(calls.length,3);
+});
