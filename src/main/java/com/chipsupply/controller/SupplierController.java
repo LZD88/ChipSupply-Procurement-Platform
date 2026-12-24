@@ -99,6 +99,19 @@ public class SupplierController {
         return Result.success(supplier);
     }
 
+    public record SupplierName(Long id, String name) {}
+
+    @GetMapping("/names")
+    @Operation(summary = "批量查询当前页供应商名称")
+    public Result<List<SupplierName>> names(@RequestParam("ids") List<Long> ids) {
+        if (ids.isEmpty() || ids.size() > 100 || ids.stream().anyMatch(id -> id == null || id <= 0)) {
+            return Result.paramError("请提供 1 到 100 个有效供应商编号");
+        }
+        return Result.success(supplierService.lambdaQuery()
+                .select(Supplier::getId, Supplier::getName).in(Supplier::getId, ids).list()
+                .stream().map(s -> new SupplierName(s.getId(), s.getName())).toList());
+    }
+
     /**
      * 分页查询供应商
      */

@@ -34,7 +34,7 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
             wrapper.eq(Supplier::getCreditRating, creditRating);
         }
 
-        wrapper.orderByDesc(Supplier::getCreateTime);
+        wrapper.orderByDesc(Supplier::getCreateTime, Supplier::getId);
 
         return baseMapper.selectPage(page, wrapper);
     }
