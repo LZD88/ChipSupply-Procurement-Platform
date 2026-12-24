@@ -1,3 +1,4 @@
+import {supplierPage, withSupplierNames, bindSupplierPicker} from './supplier-page.js';
 import {procurementInbox, readInboxPage} from './procurement-inbox.js';
 import {linkedOrder, openLinkedOrder} from './order-route.js';
 import {orderSubmission, selectOrderPart, orderPartPage, inventoryPage} from './order-submission.js';
@@ -11,7 +12,7 @@ const money = n => '¥' + Number(n || 0).toLocaleString('zh-CN', {minimumFractio
 const statusNames = ['','待审核','已审核','采购中','已入库','已取消'];
 const labels = {todos:['采购待办','集中查看待审批的订单、逾期到货、库存缺口和对账异常。'],overview:['采购总览','掌握每一颗芯片的供应节奏。'],catalog:['芯片目录','从料号到封装，匹配业务需求与供应资源。'],inventory:['库存监控','连接现有库存与补货需求，关注每一个供应缺口。'],orders:['采购订单','清晰记录从采购申请到芯片交付的全过程。'],suppliers:['供应网络','在价格、供货能力与交期之间，找到合适的平衡。'],replenishment:['智能补货','根据库存水位、采购历史与供应交期提示补货风险。'],'supplier-risk':['供应商风险雷达','把信用、履约、交期与供应集中度转化为可行动的风险信号。'],'order-alerts':['订单异常预警','主动识别审批停滞、发运缺失、交付逾期与物流异常。'],reconciliation:['三单匹配与采购对账','核验采购单、收货单与供应商发票，让每笔应付都有业务依据。'],'event-traces':['事件链路追踪','用统一 Trace ID 串联订单、仓储、财务和库存的业务事件。'],audit:['审计日志','追踪关键业务操作与安全事件，形成可核验的责任链。']};
 const roleNames={admin:'管理员',purchase:'采购员',warehouse:'仓管员',sales:'销售员',auditor:'审计员',agent:'采购智能体'};
-let state = {view:'overview', page:1, category:'', search:'', status:'', warningOnly:false, selectedRiskSupplier:'', suppliers:[], parts:[], user:null};
+let state = {view:'overview', page:1, category:'', search:'', status:'', warningOnly:false, selectedRiskSupplier:'', parts:[], user:null};
 let revision = 0;
 const tokenKey='chipsupply_access_token';
 const rememberedAccountKey='chipsupply_remembered_account';
@@ -47,13 +48,7 @@ async function api(path, options={}) {
 }
 const receiptRequests = receiptBatchSubmission(api);
 const orderRequests = orderSubmission(api);
-async function allPages(path) {
-  const list=[]; let page=1;
-  for (;;) { const result=await api(path+(path.includes('?')?'&':'?')+'current='+page+'&size=100'); list.push(...result.records); if(page>=result.pages || !result.records.length) break; page++; }
-  return list;
-}
 const params = object => new URLSearchParams(Object.entries(object).filter(([,v])=>v!==''&&v!==null&&v!==undefined));
-const supplier = id => state.suppliers.find(s=>String(s.id)===String(id))?.name || '未指定供应商';
 const pill = s => `<span class="status s${Number(s)}">${statusNames[s]||'未知'}</span>`;
 const riskNames={HIGH:'高风险',MEDIUM:'需关注',LOW:'低风险'};
 const riskTag=level=>`<span class="risk-tag ${String(level).toLowerCase()}"><i></i>${riskNames[level]||level}</span>`;
@@ -93,8 +88,8 @@ async function overview() {
   <section class="panel section-gap"><div class="panel-head"><div><h2>最近采购订单</h2><small>当前采购进展，一目了然</small></div><a href="#orders">全部订单 ↗</a></div>${ordersTable(orders.records,true)}</section>`;
 }
 async function catalog() {
-  const result = await api('/parts/page?'+params({current:state.page,size:10,name:state.search,category:state.category}));
-  return `<div class="toolbar"><input class="search-field" id="search" aria-label="搜索芯片" placeholder="搜索名称、MPN 或物料编码" value="${escapeHtml(state.search)}"><span class="count-label">${num(result.total)} 个芯片物料</span><button class="secondary" id="new-part">＋ 新建物料</button></div><div class="category-tabs">${['',...state.categories].map(c=>`<button data-category="${c}" class="${state.category===c?'active':''}">${c||'全部芯片'}</button>`).join('')}</div><section class="panel">${result.records.length?table(['芯片 / 制造商料号','物料编码','供应商','MOQ / 交期','采购单价','操作'],result.records.map(p=>`<tr><td>${partLabel(p)}</td><td class="mono">${escapeHtml(p.partCode)}</td><td>${escapeHtml(supplier(p.supplierId))}</td><td>${num(p.minOrderQuantity)} 片<span class="model">${p.leadTimeDays||'—'} 天</span></td><td class="mono">${money(p.purchasePrice)}</td><td><button class="text-button" data-part="${p.id}">参数</button> · <button class="text-button" data-buy="${p.id}">采购 ↗</button></td></tr>`)):'<div class="empty">没有找到匹配的芯片，请调整关键词或分类。</div>'}${pagination(result)}</section>`;
+  const result = await withSupplierNames(api, await api('/parts/page?'+params({current:state.page,size:10,name:state.search,category:state.category})));
+  return `<div class="toolbar"><input class="search-field" id="search" aria-label="搜索芯片" placeholder="搜索名称、MPN 或物料编码" value="${escapeHtml(state.search)}"><span class="count-label">${num(result.total)} 个芯片物料</span><button class="secondary" id="new-part">＋ 新建物料</button></div><div class="category-tabs">${['',...state.categories].map(c=>`<button data-category="${c}" class="${state.category===c?'active':''}">${c||'全部芯片'}</button>`).join('')}</div><section class="panel">${result.records.length?table(['芯片 / 制造商料号','物料编码','供应商','MOQ / 交期','采购单价','操作'],result.records.map(p=>`<tr><td>${partLabel(p)}</td><td class="mono">${escapeHtml(p.partCode)}</td><td>${escapeHtml(p.supplierName)}</td><td>${num(p.minOrderQuantity)} 片<span class="model">${p.leadTimeDays||'—'} 天</span></td><td class="mono">${money(p.purchasePrice)}</td><td><button class="text-button" data-part="${p.id}">参数</button> · <button class="text-button" data-buy="${p.id}">采购 ↗</button></td></tr>`)):'<div class="empty">没有找到匹配的芯片，请调整关键词或分类。</div>'}${pagination(result)}</section>`;
 }
 async function inventory() {
   const result = await inventoryPage(api, state);
@@ -106,7 +101,8 @@ async function orders() {
   return `<div class="toolbar"><input class="search-field" id="search" aria-label="搜索订单" placeholder="搜索采购单编号" value="${escapeHtml(state.search)}"><select id="status-filter" aria-label="订单状态"><option value="">全部状态</option>${statusNames.slice(1).map((s,i)=>`<option value="${i+1}" ${String(i+1)===state.status?'selected':''}>${s}</option>`).join('')}</select><span class="count-label">${num(result.total)} 笔采购订单</span></div><section class="panel">${result.records.length?ordersTable(result.records):'<div class="empty">暂无匹配的订单。</div>'}${pagination(result)}</section>`;
 }
 async function suppliers() {
-  return `<div class="toolbar"><p class="muted">供应网络 · 统一维护准入、评级与履约状态</p><span class="count-label">${state.suppliers.length} 个供应节点</span></div><div class="supplier-grid">${state.suppliers.map((s,i)=>`<article class="panel supplier-card"><div class="symbol">⌘ <span class="eyebrow">NODE ${String(i+1).padStart(2,'0')}</span></div><h3>${escapeHtml(s.name)}</h3><p class="mono">${escapeHtml(s.supplierCode)}</p><p>${escapeHtml(s.address)}</p><p>供应商联系人：${escapeHtml(s.contactPerson)}</p><div class="card-bottom"><span class="status">${s.status===1?'合作中':'未合作'}</span><span class="pill">信用评级 ${escapeHtml(s.creditRating)}</span></div></article>`).join('')}</div>`;
+  const result = await supplierPage(api, state.page, state.search, 12);
+  return `<div class="toolbar"><input class="search-field" id="search" aria-label="搜索供应商" placeholder="搜索供应商名称" value="${escapeHtml(state.search)}"><span class="count-label">${num(result.total)} 个供应节点</span></div><div class="supplier-grid">${result.records.map((s,i)=>`<article class="panel supplier-card"><div class="symbol">⌘ <span class="eyebrow">NODE ${String((result.current-1)*result.size+i+1).padStart(2,'0')}</span></div><h3>${escapeHtml(s.name)}</h3><p class="mono">${escapeHtml(s.supplierCode)}</p><p>${escapeHtml(s.address)}</p><p>供应商联系人：${escapeHtml(s.contactPerson)}</p><div class="card-bottom"><span class="status">${s.status===1?'合作中':'未合作'}</span><span class="pill">信用评级 ${escapeHtml(s.creditRating)}</span></div></article>`).join('')}</div>${result.records.length ? '' : '<div class="empty">没有匹配的供应商</div>'}${pagination(result)}`;
 }
 function analyticsControls(data) {
   return `<div class="toolbar"><input class="search-field" id="search" aria-label="筛选分析结果" placeholder="筛选物料、供应商或订单" value="${escapeHtml(state.search)}"><span class="count-label">共 ${num(data.total)} 条 · ${escapeHtml(String(data.generatedAt||'').replace('T',' '))} 更新</span></div>`;
@@ -269,7 +265,7 @@ function formTask(form, action) {
 async function newOrder(id, suggestedQuantity) {
   const user = state.user;
   if (!user) return showLogin();
-  const firstPage = await orderPartPage(api, {id});
+  const firstPage = await withSupplierNames(api, await orderPartPage(api, {id}));
   let parts = firstPage.records;
   if (state.user?.id !== user.id) return;
   const p = selectOrderPart(parts, id);
@@ -288,7 +284,7 @@ async function newOrder(id, suggestedQuantity) {
     parts = result.records;
     page = result.current;
     select.replaceChildren(...parts.map(x => new Option(
-      x.name + ' · ' + x.model + ' · ' + supplier(x.supplierId), String(x.id))));
+      x.name + ' · ' + x.model + ' · ' + x.supplierName, String(x.id))));
     if (!initial || !parts.length) select.add(new Option(parts.length ? '请选择物料' : '没有匹配的物料', ''), 0);
     select.selectedIndex = 0;
     select.disabled = false;
@@ -312,7 +308,9 @@ async function newOrder(id, suggestedQuantity) {
       if (!active()) return;
       try {
         const result = await orderPartPage(api, {name: search.value, current});
-        if (active()) display(result);
+        if (!active()) return;
+        const named = await withSupplierNames(api, result);
+        if (active()) display(named);
       } catch {
         if (active()) {
           label.textContent = '查询失败，请重试';
@@ -355,8 +353,10 @@ async function newOrder(id, suggestedQuantity) {
   });
 }
 async function partDetails(id) {
-  const p=await api('/parts/get/'+id);
-  modal(p.name,`<p class="eyebrow">${escapeHtml(p.partCode)}</p><dl class="spec-list">${Object.entries({'制造商':p.manufacturer,'制造商料号':p.manufacturerPartNumber,'封装':p.packageType,'规格参数':p.specification,'温度等级':p.temperatureGrade,'供应商':supplier(p.supplierId),'采购单价':money(p.purchasePrice)+' / 片','最小起订量':num(p.minOrderQuantity)+' 片','标准交期':num(p.leadTimeDays)+' 天'}).map(([k,v])=>`<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl><div class="form-actions"><button class="secondary" id="quote-link">查看供应商报价快照 ↗</button>${hasRole('admin','purchase','agent')?'<button class="primary" id="detail-buy">创建采购单</button>':''}</div>`);
+  const user = state.user;
+  const {records:[p]} = await withSupplierNames(api, {records:[await api('/parts/get/'+id)]});
+  if (state.user !== user) return;
+  modal(p.name,`<p class="eyebrow">${escapeHtml(p.partCode)}</p><dl class="spec-list">${Object.entries({'制造商':p.manufacturer,'制造商料号':p.manufacturerPartNumber,'封装':p.packageType,'规格参数':p.specification,'温度等级':p.temperatureGrade,'供应商':p.supplierName,'采购单价':money(p.purchasePrice)+' / 片','最小起订量':num(p.minOrderQuantity)+' 片','标准交期':num(p.leadTimeDays)+' 天'}).map(([k,v])=>`<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl><div class="form-actions"><button class="secondary" id="quote-link">查看供应商报价快照 ↗</button>${hasRole('admin','purchase','agent')?'<button class="primary" id="detail-buy">创建采购单</button>':''}</div>`);
   if($('#detail-buy'))$('#detail-buy').onclick=()=>run(()=>newOrder(id));
   $('#quote-link').onclick=async()=>{const url='/quotes/'+encodeURIComponent(p.partCode)+'.html';const response=await fetch(url,{method:'HEAD'});if(response.ok)window.open(url,'_blank','noopener');else toast('该物料没有报价快照，可在采购单中填写实际单价');};
 }
@@ -529,13 +529,17 @@ function reconciliationForm(button) {
 }
 
 async function newPart() {
-  modal('新建芯片物料',`<form id="part-form"><div class="form-grid">${[['partCode','物料编码'],['name','物料名称'],['manufacturerPartNumber','制造商料号 MPN'],['manufacturer','制造商'],['packageType','封装'],['temperatureGrade','温度等级']].map(([name,label])=>`<label>${label}<input name="${name}" required maxlength="${name==='partCode'?50:100}"></label>`).join('')}<label>芯片分类<select name="category">${state.categories.map(c=>`<option>${c}</option>`).join('')}</select></label><label>供应商<select name="supplierId" required>${state.suppliers.map(s=>`<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></label>${[['purchasePrice','采购单价（元 / 片）','0.01','0.01'],['minOrderQuantity','最小起订量（片）','1','1'],['leadTimeDays','交期（天）','1','1'],['stockWarningValue','预警库存（片）','0','1']].map(([name,label,min,step])=>`<label>${label}<input name="${name}" type="number" required min="${min}" step="${step}"></label>`).join('')}<label class="full">规格参数<input name="specification" maxlength="200"></label></div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">新增后可通过入库操作建立库存。</small><button class="primary" type="submit">保存物料</button></div></form>`);
+  modal('新建芯片物料',`<form id="part-form"><div class="form-grid">${[['partCode','物料编码'],['name','物料名称'],['manufacturerPartNumber','制造商料号 MPN'],['manufacturer','制造商'],['packageType','封装'],['temperatureGrade','温度等级']].map(([name,label])=>`<label>${label}<input name="${name}" required maxlength="${name==='partCode'?50:100}"></label>`).join('')}<label>芯片分类<select name="category">${state.categories.map(c=>`<option>${c}</option>`).join('')}</select></label><label>搜索供应商<input id="supplier-search" placeholder="输入供应商名称" autocomplete="off"></label>
+  <label>供应商<select name="supplierId" required></select></label>
+  <div class="full pagination"><button id="supplier-prev" class="secondary" type="button">上一页</button>
+  <span id="supplier-status" aria-live="polite"></span><button id="supplier-next" class="secondary" type="button">下一页</button></div>${[['purchasePrice','采购单价（元 / 片）','0.01','0.01'],['minOrderQuantity','最小起订量（片）','1','1'],['leadTimeDays','交期（天）','1','1'],['stockWarningValue','预警库存（片）','0','1']].map(([name,label,min,step])=>`<label>${label}<input name="${name}" type="number" required min="${min}" step="${step}"></label>`).join('')}<label class="full">规格参数<input name="specification" maxlength="200"></label></div><p class="form-error" role="alert"></p><div class="form-actions"><small class="muted">新增后可通过入库操作建立库存。</small><button class="primary" type="submit">保存物料</button></div></form>`);
+  bindSupplierPicker($('#part-form'), api);
   formTask($('#part-form'),f=>{const body=Object.fromEntries(f);for(const k of ['supplierId','purchasePrice','minOrderQuantity','leadTimeDays','stockWarningValue'])body[k]=Number(body[k]);body.unit='片';body.model=body.manufacturerPartNumber;return api('/parts/create',{method:'POST',body:JSON.stringify(body)});});
 }
 async function run(action){try{await action();}catch(e){error(e.message);}}
 function bindView(inboxSnapshot) {
   recovery.bind();
-  if($('#search')){let timer;$('#search').oninput=e=>{const value=e.target.value;clearTimeout(timer);timer=setTimeout(async()=>{state.search=value;state.page=1;await render();const input=$('#search');if(input){input.focus();input.setSelectionRange(value.length,value.length);}},450);};}
+  if($('#search')){let timer;$('#search').oninput=e=>{const value=e.target.value;clearTimeout(timer);timer=setTimeout(async()=>{if(!e.target.isConnected)return;state.search=value;state.page=1;await render();const input=$('#search');if(input){input.focus();input.setSelectionRange(value.length,value.length);}},450);};}
   document.querySelectorAll('[data-category]').forEach(el=>el.onclick=()=>{state.category=el.dataset.category;state.page=1;render();});
   document.querySelectorAll('[data-page]').forEach(el=>el.onclick=()=>{state.page=Number(el.dataset.page);render(inboxSnapshot);});
   document.querySelectorAll('[data-part]').forEach(el=>el.onclick=()=>run(()=>partDetails(el.dataset.part)));
@@ -587,7 +591,7 @@ function applyIdentity(){
 async function initialize() {
   if(!localStorage.getItem(tokenKey)){showLogin();return;}
   setConnection('connecting');
-  try {state.user=await api('/auth/me');applyIdentity();const [info,suppliers]=await Promise.all([api('/system/info'),allPages('/suppliers/page')]);state.suppliers=suppliers;state.categories=info.categories;navigate();}catch(e){if(localStorage.getItem(tokenKey)){error('无法连接芯片采购服务：'+e.message);setConnection('offline');$('#view').innerHTML='<div class="empty">请启动 Java 服务后刷新页面。</div>';}}
+  try {state.user=await api('/auth/me');applyIdentity();const info=await api('/system/info');state.categories=info.categories;navigate();}catch(e){if(localStorage.getItem(tokenKey)){error('无法连接芯片采购服务：'+e.message);setConnection('offline');$('#view').innerHTML='<div class="empty">请启动 Java 服务后刷新页面。</div>';}}
 }
 const today=new Date();
 const calendarDate=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')];
