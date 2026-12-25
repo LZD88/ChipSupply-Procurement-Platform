@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {orderPartPage, inventoryPage} from './order-submission.js';
+import {orderPartPage, inventoryPage, overviewWarnings} from './order-submission.js';
+
+test('首页预警总数和四条预览来自同一次分页查询', async () => {
+  const calls = [];
+  const page = await overviewWarnings(async url => {
+    const {pathname, searchParams} = new URL(url, 'https://erp.invalid');
+    calls.push(pathname);
+    assert.equal(searchParams.get('warningOnly'), 'true');
+    assert.equal(searchParams.get('current'), '1');
+    return {total:10000, records:Array.from({length:Number(searchParams.get('size'))}, (_, i)=>({id:i+1}))};
+  });
+  assert.deepEqual(calls, ['/inventory/page']);
+  assert.equal(page.total, 10000);
+  assert.equal(page.records.length, 4);
+});
 
 test('ten thousand parts load one page, one exact item or one search page per action', async () => {
   const calls = [];

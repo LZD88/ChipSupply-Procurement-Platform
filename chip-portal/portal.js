@@ -1,7 +1,7 @@
 import {supplierPage, withSupplierNames, bindSupplierPicker} from './supplier-page.js';
 import {procurementInbox, readInboxPage} from './procurement-inbox.js';
 import {linkedOrder, openLinkedOrder} from './order-route.js';
-import {orderSubmission, selectOrderPart, orderPartPage, inventoryPage} from './order-submission.js';
+import {orderSubmission, selectOrderPart, orderPartPage, inventoryPage, overviewWarnings} from './order-submission.js';
 import {recoveryUI} from './recovery.js';
 import {receiptBatchPath, receiptBatchSubmission, receiptDraft} from './receipt-batches.js';
 'use strict';
@@ -78,13 +78,13 @@ async function todos(previous) {
   return {markup, snapshot:{kind:data.kind, counts:data.counts}};
 }
 async function overview() {
-  const [dashboard, warnings, trend, orders] = await Promise.all([api('/statistics/dashboard'),api('/inventory/warning'),api('/statistics/monthly-trend'),api('/orders/page?size=5')]);
+  const [dashboard, warnings, trend, orders] = await Promise.all([api('/statistics/dashboard'),overviewWarnings(api),api('/statistics/monthly-trend'),api('/orders/page?size=5')]);
   const max = Math.max(...trend.map(t=>Number(t.totalAmount)),1);
-  const metrics = [['在册芯片物料',dashboard.partCount,'六类芯片 · 按供应商区分物料','▦'],['合作供应商',dashboard.supplierCount,'多节点供应网络','⌘'],['本月采购金额',money(dashboard.monthPurchase.totalAmount),`${dashboard.monthPurchase.orderCount} 笔采购订单`,'↗'],['库存预警',warnings.length,'当前库存低于补货阈值','◷']];
+  const metrics = [['在册芯片物料',dashboard.partCount,'六类芯片 · 按供应商区分物料','▦'],['合作供应商',dashboard.supplierCount,'多节点供应网络','⌘'],['本月采购金额',money(dashboard.monthPurchase.totalAmount),`${dashboard.monthPurchase.orderCount} 笔采购订单`,'↗'],['库存预警',warnings.total,'当前库存低于补货阈值','◷']];
   return `<section class="hero"><div class="hero-copy"><p class="eyebrow">FROM SILICON TO SUPPLY</p><h2>把每一次采购，连接成确定的交付。</h2><p>面向芯片供应链的采购协同平台。让物料、库存与采购决策，在同一处协同。</p><a class="hero-link" href="#catalog">探索芯片目录 <span>↗</span></a></div>${overviewCircuit()}</section>
   <div class="metrics">${metrics.map((m,i)=>`<div class="metric ${i===3?'warn':''}"><div class="metric-top"><span>${m[0]}</span><span class="metric-icon">${m[3]}</span></div><strong>${m[1]}</strong><small>${m[2]}</small></div>`).join('')}</div>
   <div class="grid-two"><section class="panel trend-panel"><div class="panel-head"><div><h2>采购金额趋势</h2><small>按下单月份汇总 · 含所有订单状态</small></div><span class="pill">人民币 CNY</span></div><div class="trend" aria-label="每月采购金额">${trend.length?trend.map((t,i)=>`<div class="bar-column" style="--enter-delay:${i*90}ms" title="${escapeHtml(t.month)}：${money(t.totalAmount)}"><small class="bar-value"><span>¥</span>${num(Math.round(t.totalAmount))}</small><div class="bar" style="height:${Math.max(4,Number(t.totalAmount)/max*78)}%"><i></i></div><label>${escapeHtml(t.month.slice(5))}<span>月</span></label><div class="bar-tooltip"><b>${escapeHtml(t.month)}</b><strong>${money(t.totalAmount)}</strong><span>${num(t.orderCount||0)} 笔采购订单</span></div></div>`).join(''):'<div class="empty">暂无采购记录</div>'}</div></section>
-  <section class="panel"><div class="panel-head"><div><h2>待关注物料 <span class="pill">${warnings.length}</span></h2><small>优先查看库存预警</small></div><a href="#inventory">查看全部 ↗</a></div><div class="warning-list">${warnings.slice(0,4).map(w=>`<div class="warning-row"><span class="part-icon">IC</span><div><h3>${escapeHtml(w.partDetail?.name)}</h3><p>${escapeHtml(w.partDetail?.model)}</p></div><div class="quantity">${num(w.currentQuantity)}<small>预警线 ${num(w.warningThreshold)} 片 · 缺 ${num(w.stockGap)} 片</small></div></div>`).join('')||'<div class="empty">库存充足，暂无预警</div>'}</div></section></div>
+  <section class="panel"><div class="panel-head"><div><h2>待关注物料 <span class="pill">${warnings.total}</span></h2><small>优先查看库存预警</small></div><a href="#inventory">查看全部 ↗</a></div><div class="warning-list">${warnings.records.map(w=>`<div class="warning-row"><span class="part-icon">IC</span><div><h3>${escapeHtml(w.partDetail?.name)}</h3><p>${escapeHtml(w.partDetail?.model)}</p></div><div class="quantity">${num(w.currentQuantity)}<small>预警线 ${num(w.warningThreshold)} 片 · 缺 ${num(w.stockGap)} 片</small></div></div>`).join('')||'<div class="empty">库存充足，暂无预警</div>'}</div></section></div>
   <section class="panel section-gap"><div class="panel-head"><div><h2>最近采购订单</h2><small>当前采购进展，一目了然</small></div><a href="#orders">全部订单 ↗</a></div>${ordersTable(orders.records,true)}</section>`;
 }
 async function catalog() {

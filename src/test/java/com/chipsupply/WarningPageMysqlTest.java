@@ -1,5 +1,6 @@
 package com.chipsupply;
 
+import com.chipsupply.mapper.InventoryMapper;
 import com.chipsupply.service.InventoryService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.junit.jupiter.api.Test;
@@ -15,7 +16,28 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @Transactional
 class WarningPageMysqlTest {
     @Autowired InventoryService inventory;
+    @Autowired InventoryMapper inventoryMapper;
     @Autowired JdbcTemplate jdbc;
+
+    @Test void overviewKeepsTotalWithOnlyFourWarningDetails() {
+        long existing = inventoryMapper.stockSummary().warning();
+        assertEquals(10000, jdbc.update("""
+            INSERT INTO part(id,part_code,name,purchase_price,stock_warning_value)
+            WITH digits AS (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3
+                            UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7
+                            UNION ALL SELECT 8 UNION ALL SELECT 9),
+                 numbers AS (SELECT 800000+a.n+10*b.n+100*c.n+1000*d.n id
+                             FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d)
+            SELECT id,CONCAT('HOME-',id),'Overview chip',2,10 FROM numbers
+            """));
+        assertEquals(10000, jdbc.update("""
+            INSERT INTO inventory(part_id,current_quantity,safety_stock)
+            SELECT id,3,5 FROM part WHERE id BETWEEN 800000 AND 809999
+            """));
+        var page = inventory.pageInventoriesWithPart(new Page<>(1,4), null, null, true);
+        assertEquals(existing + 10000, page.getTotal());
+        assertEquals(4, page.getRecords().size());
+    }
 
     @Test void warningFilterAppliesBeforeCountingAndPaging() {
         jdbc.update("INSERT INTO part(id,part_code,name,purchase_price,stock_warning_value) VALUES"

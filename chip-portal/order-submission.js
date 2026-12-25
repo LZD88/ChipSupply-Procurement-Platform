@@ -95,8 +95,12 @@ export async function orderPartPage(api, {id, name = '', current = 1} = {}) {
   return api('/parts/page?' + new URLSearchParams({current, size: 20, name: name.trim()}));
 }
 
-export function inventoryPage(api, state) {
+export function inventoryPage(api, state, size = 10) {
   return api('/inventory/page?' + new URLSearchParams({
-    current: state.page, size: 10, partName: state.search ?? '', warningOnly: Boolean(state.warningOnly),
+    current: state.page, size, partName: state.search ?? '', warningOnly: Boolean(state.warningOnly),
   }));
+}
+
+export function overviewWarnings(api) {
+  return inventoryPage(api, {page:1, warningOnly:true}, 4);
 }
