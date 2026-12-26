@@ -249,6 +249,11 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
     }
 
     @Override
+    public List<Map<String, Object>> getMonthlyTrend(LocalDate startDate, LocalDate endDate) {
+        return baseMapper.selectMonthlyTrend(startDate.atStartOfDay(), endDate.plusDays(1).atStartOfDay());
+    }
+
+    @Override
     public OrderStatistics getOrderStatistics(LocalDate startDate, LocalDate endDate) {
         LambdaQueryWrapper<PurchaseOrder> wrapper = new LambdaQueryWrapper<>();
         filterOrderDates(wrapper, startDate, endDate);

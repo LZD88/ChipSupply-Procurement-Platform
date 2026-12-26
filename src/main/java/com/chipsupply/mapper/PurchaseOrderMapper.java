@@ -5,7 +5,12 @@ import com.chipsupply.entity.PurchaseOrder;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 采购订单 Mapper 接口
@@ -13,7 +18,18 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface PurchaseOrderMapper extends BaseMapper<PurchaseOrder> {
 
-    @org.apache.ibatis.annotations.Select("SELECT * FROM purchase_order WHERE id=#{id} AND deleted=0 FOR UPDATE")
+    @Select("""
+            SELECT DATE_FORMAT(order_time, '%Y-%m') AS month,
+                   COUNT(*) AS orderCount, COALESCE(SUM(total_amount), 0) AS totalAmount
+              FROM purchase_order
+             WHERE deleted = 0 AND order_time >= #{start} AND order_time < #{endExclusive}
+             GROUP BY DATE_FORMAT(order_time, '%Y-%m')
+             ORDER BY month
+            """)
+    List<Map<String, Object>> selectMonthlyTrend(@Param("start") LocalDateTime start,
+                                                 @Param("endExclusive") LocalDateTime endExclusive);
+
+    @Select("SELECT * FROM purchase_order WHERE id=#{id} AND deleted=0 FOR UPDATE")
     PurchaseOrder lockById(@Param("id") Long id);
 
     /**

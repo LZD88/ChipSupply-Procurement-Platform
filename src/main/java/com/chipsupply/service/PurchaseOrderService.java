@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import com.chipsupply.common.enums.OrderStatusEnum;
 
 /**
@@ -56,6 +57,9 @@ public interface PurchaseOrderService extends IService<PurchaseOrder> {
      * @return 统计结果
      */
     OrderStatistics getOrderStatistics(LocalDate startDate, LocalDate endDate);
+
+    /** 按下单月份升序返回有订单的月份，起止日期均包含在内。 */
+    List<Map<String, Object>> getMonthlyTrend(LocalDate startDate, LocalDate endDate);
 
     /**
      * 订单统计结果

@@ -166,36 +166,9 @@ public class StatisticsController {
     public Result<List<Map<String, Object>>> getMonthlyTrend(
             @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate startDateParam,
             @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd") LocalDate endDateParam) {
-        // 默认查询最近6个月
-        LocalDate startDate = startDateParam != null ? startDateParam : LocalDate.now().minusMonths(6).withDayOfMonth(1);
         LocalDate endDate = endDateParam != null ? endDateParam : LocalDate.now();
-
-        // 获取所有订单
-        List<PurchaseOrder> orders = purchaseOrderService.list();
-
-        // 按月份分组统计
-        Map<String, List<PurchaseOrder>> byMonth = orders.stream()
-                .filter(o -> o.getOrderTime() != null)
-                .filter(o -> {
-                    LocalDate orderDate = o.getOrderTime().toLocalDate();
-                    return !orderDate.isBefore(startDate) && !orderDate.isAfter(endDate);
-                })
-                .collect(Collectors.groupingBy(o -> o.getOrderTime().toLocalDate().getYear() + "-" + String.format("%02d", o.getOrderTime().toLocalDate().getMonthValue())));
-
-        List<Map<String, Object>> trend = new ArrayList<>();
-        byMonth.forEach((month, monthOrders) -> {
-            Map<String, Object> item = new HashMap<>();
-            item.put("month", month);
-            item.put("orderCount", monthOrders.size());
-            item.put("totalAmount", monthOrders.stream()
-                    .map(o -> o.getTotalAmount() != null ? o.getTotalAmount() : java.math.BigDecimal.ZERO)
-                    .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add));
-            trend.add(item);
-        });
-
-        // 按月份排序
-        trend.sort(Comparator.comparing(m -> (String) m.get("month")));
-
-        return Result.success(trend);
+        // 含结束月在内的最近六个自然月，截止到结束日。
+        LocalDate startDate = startDateParam != null ? startDateParam : endDate.minusMonths(5).withDayOfMonth(1);
+        return Result.success(purchaseOrderService.getMonthlyTrend(startDate, endDate));
     }
 }
