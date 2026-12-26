@@ -34,19 +34,9 @@
 
 ## 架构
 
-```mermaid
-flowchart LR
-    P[Web 采购工作台] --> A[Spring Boot REST API]
-    M[Multi-Agent / MCP] --> A
-    A --> C[Controller]
-    C --> S[Service]
-    S --> D[MyBatis-Plus Mapper]
-    D --> DB[(MySQL chip_supply_db)]
-    I[Database Initializer] --> DB
-    S --> O[(Transactional Outbox)]
-    O --> R[RabbitMQ Topic Exchange]
-    R --> Q[持久化业务队列 / DLQ]
-```
+[![芯片采购平台架构图，展示工作台和采购助手接入、订单审批与入库、MySQL 事务和 RabbitMQ 异步投递](docs/architecture/procurement-platform.png)](docs/architecture/procurement-platform.png)
+
+[查看高清大图](docs/architecture/procurement-platform.png) · [可编辑 SVG 源图](docs/architecture/procurement-platform.svg)
 
 ## 技术栈
 
