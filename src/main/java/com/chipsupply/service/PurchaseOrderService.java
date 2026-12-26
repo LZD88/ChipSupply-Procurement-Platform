@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.chipsupply.dto.OrderDetailWithPartAndSupplier;
 import com.chipsupply.entity.PurchaseOrder;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -61,7 +62,7 @@ public interface PurchaseOrderService extends IService<PurchaseOrder> {
      */
     interface OrderStatistics {
         long getTotalOrders();
-        long getTotalAmount();
+        BigDecimal getTotalAmount();
         long getCompletedOrders();
         long getPendingOrders();
     }

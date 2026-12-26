@@ -65,14 +65,7 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
             wrapper.eq(PurchaseOrder::getStatus, status);
         }
 
-        if (startDate != null) {
-            wrapper.ge(PurchaseOrder::getOrderTime, startDate.atStartOfDay());
-        }
-
-        if (endDate != null) {
-            wrapper.le(PurchaseOrder::getOrderTime, endDate.plusDays(1).atStartOfDay());
-        }
-
+        filterOrderDates(wrapper, startDate, endDate);
         wrapper.orderByDesc(PurchaseOrder::getOrderTime);
 
         return baseMapper.selectPage(page, wrapper);
@@ -245,25 +238,26 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
         return current == null ? List.of() : current.allowedTransitions();
     }
 
-    @Override
-    public OrderStatistics getOrderStatistics(LocalDate startDate, LocalDate endDate) {
-        LambdaQueryWrapper<PurchaseOrder> wrapper = new LambdaQueryWrapper<>();
-
+    private static void filterOrderDates(LambdaQueryWrapper<PurchaseOrder> wrapper,
+                                         LocalDate startDate, LocalDate endDate) {
         if (startDate != null) {
             wrapper.ge(PurchaseOrder::getOrderTime, startDate.atStartOfDay());
         }
-
         if (endDate != null) {
-            wrapper.le(PurchaseOrder::getOrderTime, endDate.plusDays(1).atStartOfDay());
+            wrapper.lt(PurchaseOrder::getOrderTime, endDate.plusDays(1).atStartOfDay());
         }
+    }
 
+    @Override
+    public OrderStatistics getOrderStatistics(LocalDate startDate, LocalDate endDate) {
+        LambdaQueryWrapper<PurchaseOrder> wrapper = new LambdaQueryWrapper<>();
+        filterOrderDates(wrapper, startDate, endDate);
         List<PurchaseOrder> orders = baseMapper.selectList(wrapper);
 
         long totalOrders = orders.size();
-        long totalAmount = orders.stream()
+        BigDecimal totalAmount = orders.stream()
                 .map(order -> order.getTotalAmount() != null ? order.getTotalAmount() : BigDecimal.ZERO)
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .longValue();
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         long completedOrders = orders.stream()
                 .filter(order -> order.getStatus() != null && order.getStatus() == 4)
                 .count();
@@ -278,7 +272,7 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
             }
 
             @Override
-            public long getTotalAmount() {
+            public BigDecimal getTotalAmount() {
                 return totalAmount;
             }
 
