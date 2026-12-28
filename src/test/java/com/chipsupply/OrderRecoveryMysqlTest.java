@@ -2,6 +2,17 @@ package com.chipsupply;
 
 import com.chipsupply.common.exception.BusinessException;
 import com.chipsupply.entity.*;
+import com.chipsupply.controller.PurchaseOrderController;
+import com.chipsupply.security.AgentOrderPolicy;
+import com.chipsupply.security.AuthenticatedUser;
+import java.nio.file.Path;
+import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import com.chipsupply.service.OrderIdempotencyService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -21,12 +32,14 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfEnvironmentVariable(named="CHIP_TEST_DB_URL", matches=".*chip_reliability_test_[0-9a-f]{12}.*")
 class OrderRecoveryMysqlTest {
     @Configuration
-    @Import({DocumentConsistencyMysqlTest.Config.class, OrderIdempotencyService.class})
+    @Import({DocumentConsistencyMysqlTest.Config.class, OrderIdempotencyService.class,
+             PurchaseOrderController.class, AgentOrderPolicy.class})
     static class Config {
         @Bean SimpleMeterRegistry registry() { return new SimpleMeterRegistry(); }
     }
 
     @Autowired OrderIdempotencyService service;
+    @Autowired PurchaseOrderController controller;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
     final String key = "order:" + UUID.randomUUID();
@@ -61,8 +74,43 @@ class OrderRecoveryMysqlTest {
     void expire() {
         jdbc.update("UPDATE api_idempotency SET updated_at=NOW()-INTERVAL 3 MINUTE WHERE idempotency_key=?",key);
     }
+    @Test void declaredAgentApiReplaysAndLooksUpOnePersistedOrder() throws Exception {
+        var operations = mapper.readTree(Path.of("contracts/platform.json").toFile())
+                .at("/provides/orders.http/operations");
+        List<String> paths = Arrays.asList(mapper.treeToValue(operations, String[].class));
+        String createPath = paths.stream().filter(p -> p.startsWith("POST ")).findFirst().orElseThrow().substring(5);
+        String lookupPath = paths.stream().filter(p -> p.startsWith("GET ")).findFirst().orElseThrow().substring(4);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+        var account = new AuthenticatedUser(user, number, "AGENT", "contract");
+        var order = draft();
+        order.setCreatedBy(null);
+        String payload = mapper.writeValueAsString(order);
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new UsernamePasswordAuthenticationToken(account, null, List.of()));
+        SecurityContextHolder.setContext(context);
+        try {
+            mvc.perform(get(lookupPath, key)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("ABSENT"));
+            for (boolean replayed : List.of(false, true)) {
+                mvc.perform(post(createPath).contentType(MediaType.APPLICATION_JSON)
+                                .header("Idempotency-Key", key).content(payload))
+                        .andExpect(status().isOk())
+                        .andExpect(header().string("Idempotency-Replayed", Boolean.toString(replayed)))
+                        .andExpect(jsonPath("$.data.orderNumber").value(number));
+            }
+            Long id = jdbc.queryForObject("SELECT id FROM purchase_order WHERE order_number=?", Long.class, number);
+            mvc.perform(get(lookupPath, key)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.data.order.id").value(id.intValue()))
+                    .andExpect(jsonPath("$.data.order.orderNumber").value(number));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
     @Test void interruptedReservationCanOnlyBeRecoveredOnce() throws Exception {
         interrupted();
+        assertEquals("PROCESSING", service.lookup(key).status());
         assertThrows(BusinessException.class, () -> service.create(key,draft()));
         expire();
         var pool = Executors.newFixedThreadPool(2);

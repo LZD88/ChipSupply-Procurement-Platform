@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "repository": "erp",
+  "provides": {
+    "orders.http": {
+      "version": "1.0.0",
+      "operations": [
+        "POST /api/orders/create",
+        "GET /api/orders/idempotency/{key}"
+      ],
+      "guarantees": ["Idempotency-Key", "Idempotency-Replayed", "status.ABSENT", "status.PROCESSING", "status.COMPLETED", "order.id", "order.orderNumber", "once-per-key"]
+    }
+  },
+  "requires": {}
+}
