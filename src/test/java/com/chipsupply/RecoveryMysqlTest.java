@@ -50,6 +50,22 @@ class RecoveryMysqlTest {
     @AfterEach void cleanAnnotations(){jdbc.update("DELETE FROM procurement_issue");jdbc.update("DELETE FROM procurement_recovery_audit");}
     long event(String identity){jdbc.update("INSERT INTO outbox_event(event_id,aggregate_type,aggregate_id,event_type,trace_id,payload_json) VALUES(?,'ORDER','1','ORDER_CREATED','TRACE-1','{}')",identity);return jdbc.queryForObject("SELECT id FROM outbox_event WHERE event_id=?",Long.class,identity);}
     String token(Map<String,Object> claim){return (String)claim.get("lease_token");}
+    @Test void claimsOldestDueEventAcrossBothQueuesSkippingDelayedAndLiveLeases() {
+        long delayed = event("EVT-DELAYED");
+        jdbc.update("UPDATE outbox_event SET next_attempt_at=NOW()+INTERVAL 1 HOUR WHERE id=?", delayed);
+        event("EVT-LIVE");
+        assertEquals("EVT-LIVE", delivery.claimNext().get("event_id"));
+        event("EVT-PENDING");
+        long expired = event("EVT-EXPIRED");
+        jdbc.update("UPDATE outbox_event SET status='PROCESSING',lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?", expired);
+        event("EVT-NEW");
+        for (String expected : List.of("EVT-PENDING", "EVT-EXPIRED", "EVT-NEW")) {
+            var claim = delivery.claimNext();
+            assertEquals(expected, claim.get("event_id"));
+            assertTrue(delivery.published(((Number)claim.get("id")).longValue(), token(claim)));
+        }
+        assertNull(delivery.claimNext());
+    }
     @Test void concurrentClaimOwnsEachEventOnceAndDifferentInstancesCanClaim()throws Exception{
         long id=event("EVT-ONE");var pool=Executors.newFixedThreadPool(2);var barrier=new CyclicBarrier(2);
         try{

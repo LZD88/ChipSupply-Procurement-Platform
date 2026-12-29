@@ -62,6 +62,11 @@ class FlywayMigrationMysqlTest {
     }
 
     private static void assertUpgraded(JdbcTemplate jdbc) {
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='outbox_event'
+                  AND index_name IN ('ix_outbox_claim','ix_outbox_expiry')
+                """, Integer.class));
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns
                 WHERE table_schema=DATABASE() AND table_name='inventory' AND column_name='version'
@@ -100,8 +105,9 @@ class FlywayMigrationMysqlTest {
         String database = createSchema("chip_flyway_fresh_");
         try {
             Flyway flyway = flyway(database);
-            assertEquals(2, flyway.migrate().migrationsExecuted);
-            assertEquals("2", flyway.info().current().getVersion().getVersion());
+            flyway.migrate();
+            assertEquals(0, flyway.info().pending().length);
+            assertEquals(0, flyway.migrate().migrationsExecuted);
             assertUpgraded(new JdbcTemplate(new DriverManagerDataSource(
                     urlFor(database), System.getenv("CHIP_TEST_DB_USER"), System.getenv("CHIP_TEST_DB_PASSWORD"))));
             flyway.validate();

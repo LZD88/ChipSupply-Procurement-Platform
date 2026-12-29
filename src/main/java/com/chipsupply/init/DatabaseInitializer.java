@@ -31,7 +31,7 @@ public class DatabaseInitializer implements ApplicationRunner {
                 """, Integer.class);
         Integer migrationVersions = historyReady == null || historyReady == 0 ? 0 : jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT version) FROM flyway_schema_history
-                WHERE (success=1 OR type='BASELINE') AND version IN ('1','2')
+                WHERE (success=1 OR type='BASELINE') AND version IN ('1','2','3')
                 """, Integer.class);
         Integer baselineTables = jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT table_name) FROM information_schema.tables
@@ -58,7 +58,8 @@ public class DatabaseInitializer implements ApplicationRunner {
                 SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
                 WHERE table_schema=DATABASE() AND (
                     (table_name='purchase_order' AND index_name='ix_analytics_order_window')
-                    OR (table_name='business_event' AND index_name='ix_analytics_outbound_history'))
+                    OR (table_name='business_event' AND index_name='ix_analytics_outbound_history')
+                    OR (table_name='outbox_event' AND index_name IN ('ix_outbox_claim','ix_outbox_expiry')))
                 """, Integer.class);
         Integer receiptLineConstraints = jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT constraint_name) FROM information_schema.table_constraints
@@ -68,11 +69,11 @@ public class DatabaseInitializer implements ApplicationRunner {
         boolean schemaComplete = baselineTables != null && baselineTables == 21
                 && baselineViews != null && baselineViews == 3
                 && runtimeColumns != null && runtimeColumns == 5
-                && runtimeIndexes != null && runtimeIndexes == 2
+                && runtimeIndexes != null && runtimeIndexes == 4
                 && receiptLineConstraints != null && receiptLineConstraints == 2;
-        boolean historyComplete = historyReady != 0 && migrationVersions != null && migrationVersions == 2;
+        boolean historyComplete = historyReady != 0 && migrationVersions != null && migrationVersions == 3;
         if (!schemaComplete || !historyComplete) {
-            throw new IllegalStateException("数据库迁移不完整：请启用 CHIP_FLYWAY_ENABLED=true 并完成 V1/V2 迁移后再写入种子数据。");
+            throw new IllegalStateException("数据库迁移不完整：请启用 CHIP_FLYWAY_ENABLED=true 并完成 V1 至 V3 迁移后再写入种子数据。");
         }
         if (!seedData) return;
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {

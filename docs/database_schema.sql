@@ -507,6 +507,25 @@ PREPARE statement FROM @ddl;
 EXECUTE statement;
 DEALLOCATE PREPARE statement;
 
+-- Keep the pending scan in event order and bound recovery to expired leases.
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics
+   WHERE table_schema=DATABASE() AND table_name='outbox_event' AND index_name='ix_outbox_claim')=0,
+  'CREATE INDEX ix_outbox_claim ON outbox_event(status, id, next_attempt_at)',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
+SET @ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics
+   WHERE table_schema=DATABASE() AND table_name='outbox_event' AND index_name='ix_outbox_expiry')=0,
+  'CREATE INDEX ix_outbox_expiry ON outbox_event(status, lease_until)',
+  'DO 0');
+PREPARE statement FROM @ddl;
+EXECUTE statement;
+DEALLOCATE PREPARE statement;
+
 START TRANSACTION;
 -- 自动生成：python3 scripts/generate_chip_assets.py；重复导入不覆盖已有业务记录。
 INSERT INTO `user` (`id`, `username`, `password`, `real_name`, `role`, `department`, `email`, `status`) VALUES (1, 'ops_user_1', 'DISABLED_SEED_ACCOUNT', '系统管理员', 'admin', '供应链运营中心', 'user1@chipsupply.example', 1) ON DUPLICATE KEY UPDATE id=id;

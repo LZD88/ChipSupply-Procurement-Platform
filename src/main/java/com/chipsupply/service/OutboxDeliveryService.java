@@ -13,6 +13,27 @@ import java.util.*;
 /** Lease ownership fences all terminal writes. Delivery is still at least once. */
 @Service
 public class OutboxDeliveryService {
+    private static final String PENDING = """
+            FROM outbox_event FORCE INDEX (ix_outbox_claim)
+            WHERE status='PENDING' AND next_attempt_at<=NOW()
+            ORDER BY id LIMIT 1
+            """;
+    private static final String EXPIRED = """
+            FROM outbox_event FORCE INDEX (ix_outbox_expiry)
+            WHERE status='PROCESSING' AND lease_until<=UTC_TIMESTAMP(6)
+            ORDER BY id LIMIT 1
+            """;
+    // Compare only two IDs without locking the head of the other queue.
+    private static final String FIRST_DUE = "(SELECT id,status " + PENDING + ") UNION ALL "
+            + "(SELECT id,status " + EXPIRED + ") ORDER BY id LIMIT 1";
+    private static final String EVENT = "SELECT id,event_id,event_type,aggregate_type,aggregate_id,"
+            + "trace_id,payload_json,retry_count,delivery_revision ";
+    private static final String LOCK_PENDING = EVENT + PENDING + " FOR UPDATE SKIP LOCKED";
+    private static final String LOCK_EXPIRED = EVENT + """
+            FROM outbox_event FORCE INDEX (ix_outbox_claim)
+            WHERE status='PROCESSING' AND lease_until<=UTC_TIMESTAMP(6)
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final RecoveryAudit audit;
@@ -22,14 +43,23 @@ public class OutboxDeliveryService {
         this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);this.audit=audit;
         this.transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
+    private Map<String,Object> lockNextDue() {
+        var heads = jdbc.queryForList(FIRST_DUE);
+        if (heads.isEmpty()) return null;
+        boolean pending = "PENDING".equals(heads.get(0).get("status"));
+        var rows = jdbc.queryForList(pending ? LOCK_PENDING : LOCK_EXPIRED);
+        // The first queue may have been drained or locked between the two reads.
+        if (rows.isEmpty()) rows = jdbc.queryForList(pending ? LOCK_EXPIRED : LOCK_PENDING);
+        return rows.isEmpty() ? null : new LinkedHashMap<>(rows.get(0));
+    }
+
     public Map<String,Object> claimNext() {
         return transaction.execute(status->{
             int maximum=Math.max(1,Math.min(100,maxAttempts));
             // Lock only eligible rows, never range-update the queue while another claimant scans it.
             for(int recovered=0;recovered<50;recovered++) {
-                List<Map<String,Object>> rows=jdbc.queryForList("SELECT id,event_id,event_type,aggregate_type,aggregate_id,trace_id,payload_json,retry_count,delivery_revision FROM outbox_event WHERE (status='PENDING' AND next_attempt_at<=NOW()) OR (status='PROCESSING' AND lease_until<=UTC_TIMESTAMP(6)) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED");
-                if(rows.isEmpty())return null;
-                Map<String,Object> row=new LinkedHashMap<>(rows.get(0));
+                Map<String,Object> row=lockNextDue();
+                if(row==null)return null;
                 if(((Number)row.get("retry_count")).intValue()>=maximum) {
                     jdbc.update("UPDATE outbox_event SET status='DEAD',lease_token=NULL,lease_until=NULL,delivery_revision=delivery_revision+1,last_error='attempt_limit' WHERE id=?",row.get("id"));
                     continue;
