@@ -41,9 +41,7 @@ public class QuoteCandidateController {
             return Result.paramError("请输入物料名称、编码、型号或制造商料号。");
         }
 
-        // Read one extra match so an overly broad search never yields a partial quote.
-        List<Part> matches = partService.pageParts(new Page<>(1, MAX_CANDIDATES + 1, false),
-                name.strip(), null, null).getRecords();
+        List<Part> matches = findParts(name.strip());
         if (matches.size() > MAX_CANDIDATES) {
             throw new DocumentConflictException("TOO_MANY_CANDIDATES",
                     "匹配的候选物料超过 " + MAX_CANDIDATES + " 个，请使用更精确的型号或料号。");
@@ -62,7 +60,8 @@ public class QuoteCandidateController {
 
         return Result.success(new QuoteCandidates(
                 matches.stream().map(part -> new QuotePart(part.getId(), part.getPartCode(), part.getName(),
-                        part.getModel(), part.getPurchasePrice(), part.getSupplierId(), part.getMinOrderQuantity(),
+                        part.getModel(), part.getManufacturer(), part.getManufacturerPartNumber(),
+                        part.getPackageType(), part.getPurchasePrice(), part.getSupplierId(), part.getMinOrderQuantity(),
                         part.getLeadTimeDays())).toList(),
                 suppliers.stream().collect(Collectors.toMap(Supplier::getId, supplier -> new QuoteSupplier(
                         supplier.getId(), supplier.getName(), supplier.getCreditRating(), supplier.getStatus()))),
@@ -71,10 +70,37 @@ public class QuoteCandidateController {
                         inventory.getWarehouseLocation())))));
     }
 
+    private List<Part> findParts(String term) {
+        // Keep the ERP search for discovery. Narrow an overfull page before applying the cap.
+        List<Part> found = partService.pageParts(new Page<>(1, MAX_CANDIDATES + 1, false),
+                term, null, null).getRecords();
+        if (found.size() > MAX_CANDIDATES) {
+            List<Part> exact = partService.lambdaQuery()
+                    .and(w -> w.eq(Part::getPartCode, term).or().eq(Part::getManufacturerPartNumber, term)
+                            .or().eq(Part::getModel, term).or().eq(Part::getName, term))
+                    .orderByDesc(Part::getId)
+                    .last("LIMIT " + (MAX_CANDIDATES + 1)).list();
+            if (!exact.isEmpty()) return exact;
+        }
+        // A clarification can be answered with a code or a model plus its package.
+        int split = term.lastIndexOf(' ');
+        if (found.isEmpty() && split > 0) {
+            String model = term.substring(0, split).strip();
+            return partService.lambdaQuery()
+                    .eq(Part::getPackageType, term.substring(split + 1))
+                    .and(w -> w.eq(Part::getModel, model).or().eq(Part::getManufacturerPartNumber, model)
+                            .or().eq(Part::getName, model))
+                    .orderByDesc(Part::getId)
+                    .last("LIMIT " + (MAX_CANDIDATES + 1)).list();
+        }
+        return found;
+    }
+
     public record QuoteCandidates(List<QuotePart> parts, Map<Long, QuoteSupplier> suppliers,
                                   Map<Long, QuoteInventory> inventories) {}
 
-    public record QuotePart(Long id, String partCode, String name, String model, BigDecimal purchasePrice,
+    public record QuotePart(Long id, String partCode, String name, String model, String manufacturer,
+                            String manufacturerPartNumber, String packageType, BigDecimal purchasePrice,
                             Long supplierId, Integer minOrderQuantity, Integer leadTimeDays) {}
 
     public record QuoteSupplier(Long id, String name, String creditRating, Integer status) {}

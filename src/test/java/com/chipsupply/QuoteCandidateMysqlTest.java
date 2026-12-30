@@ -96,6 +96,7 @@ class QuoteCandidateMysqlTest {
                 INSERT INTO inventory(part_id,current_quantity,safety_stock,warehouse_location,deleted,create_time)
                 VALUES (32001,120,15,'A-01',0,'2025-01-01'), (32003,90,10,'B-01',1,'2025-01-01')
                 """);
+        jdbc.update("UPDATE part SET manufacturer='Test',package_type='QFN' WHERE id=32001");
         insertParts(1000, "Unrelated parts");
         jdbc.update("""
                 INSERT INTO inventory(part_id,current_quantity,create_time)
@@ -105,6 +106,8 @@ class QuoteCandidateMysqlTest {
         mvc.perform(quote("Q-CHIP"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.parts.length()").value(3))
+                .andExpect(jsonPath("$.data.parts[?(@.id == 32001)].manufacturerPartNumber").value("Q-CHIP"))
+                .andExpect(jsonPath("$.data.parts[?(@.id == 32001)].packageType").value("QFN"))
                 .andExpect(jsonPath("$.data.inventories.32001.currentQuantity").value(120))
                 .andExpect(jsonPath("$.data.inventories.32001.safetyStock").value(15))
                 .andExpect(jsonPath("$.data.inventories.32002").doesNotExist())
@@ -112,6 +115,18 @@ class QuoteCandidateMysqlTest {
                 .andExpect(jsonPath("$.data.suppliers.31001.creditRating").value("A"))
                 .andExpect(jsonPath("$.data.suppliers.31002.status").value(2))
                 .andExpect(jsonPath("$.data.suppliers.31003").doesNotExist());
+    }
+
+    @Test void resolvesExactModelAndPackageEvenWithManyPrefixMatches() throws Exception {
+        insertParts(101, "AX1000");
+        jdbc.update("INSERT INTO part(part_code,name,model,package_type,purchase_price) VALUES "
+                + "('QUOTE-FIXTURE-A','Voltage regulator','AX100','QFN',10),"
+                + "('QUOTE-FIXTURE-B','Voltage regulator','AX100','SOP',5)");
+        mvc.perform(quote("AX100")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parts.length()").value(2));
+        mvc.perform(quote("AX100 QFN")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parts.length()").value(1))
+                .andExpect(jsonPath("$.data.parts[0].partCode").value("QUOTE-FIXTURE-A"));
     }
 
     @Test void returnsAllOneHundredMatchesAndRejectsAnAdditionalMatch() throws Exception {
