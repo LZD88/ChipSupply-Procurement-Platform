@@ -3,12 +3,13 @@
   "repository": "erp",
   "provides": {
     "orders.http": {
-      "version": "1.0.0",
+      "version": "2.0.0",
       "operations": [
         "POST /api/orders/create",
-        "GET /api/orders/idempotency/{key}"
+        "GET /api/orders/idempotency/{key}",
+        "GET /api/procurement/quote-candidates"
       ],
-      "guarantees": ["Idempotency-Key", "Idempotency-Replayed", "status.ABSENT", "status.PROCESSING", "status.COMPLETED", "order.id", "order.orderNumber", "once-per-key"]
+      "guarantees": ["Idempotency-Key", "Idempotency-Replayed", "status.ABSENT", "status.PROCESSING", "status.COMPLETED", "order.id", "order.orderNumber", "once-per-key", "orderQuoteVersion.2", "agent.quote", "quote-recheck-before-create", "quote-conflict.409"]
     }
   },
   "requires": {}

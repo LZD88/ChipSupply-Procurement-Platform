@@ -2,6 +2,7 @@ package com.chipsupply.service;
 
 import com.chipsupply.common.enums.ResultCode;
 import com.chipsupply.common.exception.BusinessException;
+import com.chipsupply.common.exception.DocumentConflictException;
 import com.chipsupply.entity.PurchaseOrderWithDetails;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,7 +35,7 @@ public class OrderIdempotencyService {
     @Transactional(rollbackFor = Exception.class)
     public Outcome create(String key, PurchaseOrderWithDetails order) {
         if (key == null || key.isBlank()) {
-            if (!purchaseOrderService.createOrder(order)) throw new BusinessException(ResultCode.DATA_EXISTS);
+            createNew(order);
             return new Outcome(order, false);
         }
         String normalized = key.trim();
@@ -75,10 +76,70 @@ public class OrderIdempotencyService {
                 return new Outcome(existing, true);
             }
         }
-        if (!purchaseOrderService.createOrder(order)) throw new BusinessException(ResultCode.DATA_EXISTS);
+        createNew(order);
         complete(normalized, order);
         metrics.counter("chipsupply.idempotency.created").increment();
         return new Outcome(order, false);
+    }
+
+    private void createNew(PurchaseOrderWithDetails order) {
+        if (order.isQuoteRequired()) {
+            verifyQuote(order);
+            // The original request hash binds the quote. It is not part of the resulting order.
+            order.setQuote(null);
+        }
+        if (!purchaseOrderService.createOrder(order)) throw new BusinessException(ResultCode.DATA_EXISTS);
+    }
+
+    private void verifyQuote(PurchaseOrderWithDetails order) {
+        var quote = order.getQuote();
+        var items = order.getOrderDetail();
+        if (quote == null || quote.expiresAtEpochMs() == null || items == null || items.size() != 1) {
+            throw new DocumentConflictException("QUOTE_REQUIRED", "缺少已确认的单项报价，请重新比价并确认。");
+        }
+        var item = items.get(0);
+        if (item == null || item.getPartId() == null || !item.getPartId().equals(quote.partId())
+                || item.getQuantity() == null || !item.getQuantity().equals(quote.quantity())
+                || item.getUnitPrice() == null || quote.unitPrice() == null
+                || item.getUnitPrice().compareTo(quote.unitPrice()) != 0) {
+            throw new DocumentConflictException("QUOTE_CHANGED", "订单明细与确认的报价不一致，请重新比价并确认。");
+        }
+
+        // A locking read sees the latest committed terms and protects them until the order commits.
+        boolean matches = Boolean.TRUE.equals(jdbc.query("""
+                SELECT p.part_code,p.name,p.model,p.manufacturer,p.manufacturer_part_number,p.package_type,
+                       p.temperature_grade,p.specification,p.unit,
+                       p.purchase_price,p.min_order_quantity,p.lead_time_days,p.supplier_id,
+                       s.name AS supplier_name,s.credit_rating
+                FROM part p
+                JOIN supplier s ON s.id=p.supplier_id AND s.deleted=0 AND s.status=1
+                JOIN inventory i ON i.part_id=p.id AND i.deleted=0 AND i.safety_stock IS NOT NULL
+                WHERE p.id=? AND p.deleted=0 AND p.purchase_price>0 AND p.min_order_quantity>0 AND p.lead_time_days>0
+                FOR SHARE
+                """, rs -> rs.next()
+                        && rs.getBigDecimal("purchase_price").compareTo(quote.unitPrice()) == 0
+                        && Objects.equals(rs.getLong("supplier_id"), quote.supplierId())
+                        && Objects.equals(rs.getString("supplier_name"), quote.supplierName())
+                        && Objects.equals(rs.getString("credit_rating"), quote.creditRating())
+                        && Objects.equals(rs.getInt("min_order_quantity"), quote.minOrderQuantity())
+                        && item.getQuantity() >= rs.getInt("min_order_quantity")
+                        && Objects.equals(rs.getInt("lead_time_days"), quote.leadTimeDays())
+                        && Objects.equals(rs.getString("part_code"), quote.partCode())
+                        && Objects.equals(rs.getString("name"), quote.partName())
+                        && Objects.equals(rs.getString("model"), quote.model())
+                        && Objects.equals(rs.getString("manufacturer"), quote.manufacturer())
+                        && Objects.equals(rs.getString("manufacturer_part_number"), quote.manufacturerPartNumber())
+                        && Objects.equals(rs.getString("package_type"), quote.packageType())
+                        && Objects.equals(rs.getString("temperature_grade"), quote.temperatureGrade())
+                        && Objects.equals(rs.getString("specification"), quote.specification())
+                        && Objects.equals(rs.getString("unit"), quote.unit()), item.getPartId()));
+        if (System.currentTimeMillis() >= quote.expiresAtEpochMs()) {
+            throw new DocumentConflictException("QUOTE_EXPIRED", "报价已过期，未创建订单，请重新比价并确认。");
+        }
+        if (!matches) {
+            throw new DocumentConflictException("QUOTE_CHANGED",
+                    "物料、价格或供应条件已变化，未创建订单，请重新比价并确认。");
+        }
     }
 
     /** Read-only reconciliation contract; never creates or releases an order reservation. */

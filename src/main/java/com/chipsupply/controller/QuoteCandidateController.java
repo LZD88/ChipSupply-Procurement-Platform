@@ -47,7 +47,7 @@ public class QuoteCandidateController {
                     "匹配的候选物料超过 " + MAX_CANDIDATES + " 个，请使用更精确的型号或料号。");
         }
         if (matches.isEmpty()) {
-            return Result.success(new QuoteCandidates(List.of(), Map.of(), Map.of()));
+            return Result.success(new QuoteCandidates(2, List.of(), Map.of(), Map.of()));
         }
 
         List<Long> partIds = matches.stream().map(Part::getId).toList();
@@ -58,11 +58,11 @@ public class QuoteCandidateController {
                         Inventory::getWarehouseLocation)
                 .in(Inventory::getPartId, partIds));
 
-        return Result.success(new QuoteCandidates(
+        return Result.success(new QuoteCandidates(2,
                 matches.stream().map(part -> new QuotePart(part.getId(), part.getPartCode(), part.getName(),
                         part.getModel(), part.getManufacturer(), part.getManufacturerPartNumber(),
-                        part.getPackageType(), part.getPurchasePrice(), part.getSupplierId(), part.getMinOrderQuantity(),
-                        part.getLeadTimeDays())).toList(),
+                        part.getPackageType(), part.getTemperatureGrade(), part.getSpecification(), part.getUnit(),
+                        part.getPurchasePrice(), part.getSupplierId(), part.getMinOrderQuantity(), part.getLeadTimeDays())).toList(),
                 suppliers.stream().collect(Collectors.toMap(Supplier::getId, supplier -> new QuoteSupplier(
                         supplier.getId(), supplier.getName(), supplier.getCreditRating(), supplier.getStatus()))),
                 inventories.stream().collect(Collectors.toMap(Inventory::getPartId, inventory -> new QuoteInventory(
@@ -96,11 +96,12 @@ public class QuoteCandidateController {
         return found;
     }
 
-    public record QuoteCandidates(List<QuotePart> parts, Map<Long, QuoteSupplier> suppliers,
+    public record QuoteCandidates(int orderQuoteVersion, List<QuotePart> parts, Map<Long, QuoteSupplier> suppliers,
                                   Map<Long, QuoteInventory> inventories) {}
 
     public record QuotePart(Long id, String partCode, String name, String model, String manufacturer,
-                            String manufacturerPartNumber, String packageType, BigDecimal purchasePrice,
+                            String manufacturerPartNumber, String packageType, String temperatureGrade,
+                            String specification, String unit, BigDecimal purchasePrice,
                             Long supplierId, Integer minOrderQuantity, Integer leadTimeDays) {}
 
     public record QuoteSupplier(Long id, String name, String creditRating, Integer status) {}

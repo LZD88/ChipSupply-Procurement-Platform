@@ -1,6 +1,11 @@
 package com.chipsupply;
 
 import com.chipsupply.common.exception.BusinessException;
+import com.chipsupply.common.exception.DocumentConflictException;
+import com.chipsupply.dto.OrderQuote;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.chipsupply.entity.*;
 import com.chipsupply.controller.PurchaseOrderController;
 import com.chipsupply.security.AgentOrderPolicy;
@@ -42,6 +47,7 @@ class OrderRecoveryMysqlTest {
     @Autowired PurchaseOrderController controller;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
+    @Autowired PlatformTransactionManager transactions;
     final String key = "order:" + UUID.randomUUID();
     final String number = "PO-" + UUID.randomUUID();
     long part;
@@ -74,6 +80,52 @@ class OrderRecoveryMysqlTest {
     void expire() {
         jdbc.update("UPDATE api_idempotency SET updated_at=NOW()-INTERVAL 3 MINUTE WHERE idempotency_key=?",key);
     }
+    private PurchaseOrderWithDetails approved(long expiresAt) {
+        jdbc.update("INSERT INTO supplier(supplier_code,name,credit_rating,status) VALUES(?,?,'A',1)", number, number);
+        Long supplier = jdbc.queryForObject("SELECT id FROM supplier WHERE supplier_code=?", Long.class, number);
+        jdbc.update("UPDATE part SET supplier_id=?,lead_time_days=7,model=?,package_type='QFN' WHERE id=?",
+                supplier, number, part);
+        jdbc.update("INSERT INTO inventory(part_id,current_quantity) VALUES(?,0)", part);
+        var order = draft();
+        order.setCreatedBy(null);
+        order.setQuote(new OrderQuote(part, number, number, number, null, null, "QFN",
+                null, null, "片", supplier, number, "A", 1, 7, 10, new BigDecimal("2.00"), expiresAt));
+        return order;
+    }
+
+    @Test void agentQuoteUsesCurrentPriceEvenAfterAnEarlierConsistentRead() {
+        var order = approved(System.currentTimeMillis() + 60_000);
+        var account = new AuthenticatedUser(user, number, "AGENT", "contract");
+        var conflict = assertThrows(DocumentConflictException.class, () ->
+                new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                    assertEquals(new BigDecimal("2.00"), jdbc.queryForObject(
+                            "SELECT purchase_price FROM part WHERE id=?", BigDecimal.class, part));
+                    // A second connection commits after the first transaction has a repeatable-read snapshot.
+                    CompletableFuture.runAsync(() -> jdbc.update(
+                            "UPDATE part SET purchase_price=1.99 WHERE id=?", part)).orTimeout(5, TimeUnit.SECONDS).join();
+                    controller.create(order, key, null, new MockHttpServletResponse(), account);
+                }));
+        assertEquals("QUOTE_CHANGED", conflict.getReason());
+        assertEquals("ABSENT", service.lookup(key).status());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM purchase_order WHERE order_number=?", Integer.class, number));
+    }
+
+    @Test void agentCannotCreateWithoutAnUnexpiredQuoteEvenWithoutAKey() {
+        var account = new AuthenticatedUser(user, number, "AGENT", "contract");
+        var order = approved(System.currentTimeMillis() - 1000);
+        var expired = assertThrows(DocumentConflictException.class, () ->
+                controller.create(order, null, null, new MockHttpServletResponse(), account));
+        assertEquals("QUOTE_EXPIRED", expired.getReason());
+        var missing = draft();
+        missing.setCreatedBy(null);
+        assertThrows(DocumentConflictException.class, () ->
+                controller.create(missing, key, null, new MockHttpServletResponse(), account));
+        assertEquals("ABSENT", service.lookup(key).status());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM purchase_order WHERE order_number=?", Integer.class, number));
+    }
+
     @Test void declaredAgentApiReplaysAndLooksUpOnePersistedOrder() throws Exception {
         var operations = mapper.readTree(Path.of("contracts/platform.json").toFile())
                 .at("/provides/orders.http/operations");
@@ -83,8 +135,7 @@ class OrderRecoveryMysqlTest {
         var mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
         var account = new AuthenticatedUser(user, number, "AGENT", "contract");
-        var order = draft();
-        order.setCreatedBy(null);
+        var order = approved(System.currentTimeMillis() + 60_000);
         String payload = mapper.writeValueAsString(order);
         var context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(new UsernamePasswordAuthenticationToken(account, null, List.of()));
@@ -93,11 +144,13 @@ class OrderRecoveryMysqlTest {
             mvc.perform(get(lookupPath, key)).andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.status").value("ABSENT"));
             for (boolean replayed : List.of(false, true)) {
+                if (replayed) jdbc.update("UPDATE part SET purchase_price=3 WHERE id=?", part);
                 mvc.perform(post(createPath).contentType(MediaType.APPLICATION_JSON)
                                 .header("Idempotency-Key", key).content(payload))
                         .andExpect(status().isOk())
                         .andExpect(header().string("Idempotency-Replayed", Boolean.toString(replayed)))
-                        .andExpect(jsonPath("$.data.orderNumber").value(number));
+                        .andExpect(jsonPath("$.data.orderNumber").value(number))
+                        .andExpect(jsonPath("$.data.totalAmount").value(20.0));
             }
             Long id = jdbc.queryForObject("SELECT id FROM purchase_order WHERE order_number=?", Long.class, number);
             mvc.perform(get(lookupPath, key)).andExpect(status().isOk())
