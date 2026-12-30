@@ -96,9 +96,16 @@ public class PurchaseOrderController {
     public Result<PurchaseOrderWithDetails> update(
             @Parameter(description = "订单ID") @PathVariable Long id,
             @RequestBody PurchaseOrderWithDetails order,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            HttpServletResponse response,
             @AuthenticationPrincipal AuthenticatedUser user) {
         agentOrderPolicy.enforceUpdate(order, user);
         order.setId(id);
+        if (order.isQuoteRequired()) {
+            OrderIdempotencyService.Outcome outcome = idempotencyService.amend(idempotencyKey, order);
+            response.setHeader("Idempotency-Replayed", Boolean.toString(outcome.replayed()));
+            return Result.success(outcome.order());
+        }
         boolean success = purchaseOrderService.updateById(order);
         if (!success) {
             return Result.error(ResultCode.DATA_NOT_EXISTS);

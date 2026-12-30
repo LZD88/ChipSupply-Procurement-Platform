@@ -1,6 +1,7 @@
 package com.chipsupply.security;
 
 import com.chipsupply.common.exception.BusinessException;
+import com.chipsupply.common.exception.DocumentConflictException;
 import com.chipsupply.entity.OrderDetailWithPart;
 import com.chipsupply.entity.PurchaseOrderWithDetails;
 import org.springframework.stereotype.Component;
@@ -33,7 +34,10 @@ public class AgentOrderPolicy {
     }
 
     public void enforceUpdate(PurchaseOrderWithDetails order, AuthenticatedUser user) {
-        if (!isAgent(user)) return;
+        if (!isAgent(user)) {
+            order.setQuote(null);
+            return;
+        }
         if (order.getOrderNumber() != null || order.getTotalAmount() != null || order.getStatus() != null
                 || order.getOrderTime() != null || order.getActualDeliveryDate() != null
                 || order.getCreatedBy() != null || order.getDeleted() != null
@@ -41,6 +45,14 @@ public class AgentOrderPolicy {
             throw new BusinessException("Agent 只能修改待审核订单的交期、备注和物料明细，不能修改状态或系统字段");
         }
         validateDetailWriteFields(order);
+        if (order.getOrderDetail() != null) {
+            if (order.getQuote() == null) {
+                throw new DocumentConflictException("QUOTE_REQUIRED", "修改物料明细必须重新比价并审批。");
+            }
+            order.requireQuote();
+        } else {
+            order.setQuote(null);
+        }
     }
 
     private void validateDetailWriteFields(PurchaseOrderWithDetails order) {

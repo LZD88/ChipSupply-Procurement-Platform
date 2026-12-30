@@ -11,4 +11,7 @@ public record OrderQuote(Long partId, String partCode, String partName, String m
                          Integer minOrderQuantity, Integer leadTimeDays,
                          Integer quantity, BigDecimal unitPrice, Long expiresAtEpochMs,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Long partQuoteRevision,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) Long supplierQuoteRevision) {}
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Long supplierQuoteRevision,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String decisionId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal budget,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String originalDecisionId) {}

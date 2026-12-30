@@ -91,7 +91,8 @@ class OrderRecoveryMysqlTest {
         order.setQuote(new OrderQuote(part, number, number, number, null, null, "QFN",
                 null, null, "片", supplier, number, "A", 1, 7, 10, new BigDecimal("2.00"), expiresAt,
                 jdbc.queryForObject("SELECT quote_revision FROM part WHERE id=?", Long.class, part),
-                jdbc.queryForObject("SELECT quote_revision FROM supplier WHERE id=?", Long.class, supplier)));
+                jdbc.queryForObject("SELECT quote_revision FROM supplier WHERE id=?", Long.class, supplier),
+                "DEC-" + String.format("%016X", part), new BigDecimal("32.00"), null));
         return order;
     }
 
@@ -111,6 +112,46 @@ class OrderRecoveryMysqlTest {
         assertEquals("ABSENT", service.lookup(key).status());
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM purchase_order WHERE order_number=?", Integer.class, number));
+    }
+
+    @Test void amendmentCannotRaiseOriginalBudgetOrChangeTheOrderTwice() throws Exception {
+        var agent = new AuthenticatedUser(user, number, "AGENT", "contract");
+        var original = approved(System.currentTimeMillis() + 60_000);
+        var first = original.getQuote();
+        var id = controller.create(original, key, null, new MockHttpServletResponse(), agent).getData().getId();
+        var changed = draft();
+        changed.setOrderNumber(null);
+        changed.setCreatedBy(null);
+        changed.getOrderDetail().get(0).setQuantity(20);
+        assertThrows(DocumentConflictException.class, () ->
+                controller.update(id, changed, null, new MockHttpServletResponse(), agent));
+
+        String decision = "DEC-" + UUID.randomUUID().toString().substring(0, 20);
+        String updateKey = "agent-update:" + decision;
+        var quote = mapper.valueToTree(first).deepCopy();
+        var patch = (com.fasterxml.jackson.databind.node.ObjectNode) quote;
+        patch.put("decisionId", decision).put("originalDecisionId", first.decisionId())
+                .put("quantity", 20).put("budget", 100);
+        changed.setQuote(mapper.treeToValue(patch, OrderQuote.class));
+        var conflict = assertThrows(DocumentConflictException.class, () ->
+                controller.update(id, changed, updateKey, new MockHttpServletResponse(), agent));
+        assertEquals("ORIGINAL_BUDGET_EXCEEDED", conflict.getReason());
+        assertEquals("ABSENT", service.lookup(updateKey).status());
+        assertEquals(10, jdbc.queryForObject("SELECT quantity FROM order_detail WHERE order_id=?", Integer.class, id));
+
+        patch.put("quantity", 16);
+        changed.getOrderDetail().get(0).setQuantity(16);
+        changed.setQuote(mapper.treeToValue(patch, OrderQuote.class));
+        byte[] request = mapper.writeValueAsBytes(changed);
+        for (boolean replayed : List.of(false, true)) {
+            var response = new MockHttpServletResponse();
+            var result = controller.update(id, mapper.readValue(request, PurchaseOrderWithDetails.class),
+                    updateKey, response, agent).getData();
+            assertEquals(Boolean.toString(replayed), response.getHeader("Idempotency-Replayed"));
+            assertEquals(id, result.getId());
+            assertEquals(new BigDecimal("32.00"), result.getTotalAmount());
+        }
+        assertEquals(16, jdbc.queryForObject("SELECT quantity FROM order_detail WHERE order_id=?", Integer.class, id));
     }
 
     @Test void agentCannotCreateWithoutAnUnexpiredQuoteEvenWithoutAKey() {

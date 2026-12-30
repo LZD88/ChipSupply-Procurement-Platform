@@ -167,6 +167,9 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
         }
         eventService.record("PURCHASE_ORDER_UPDATED", "PURCHASE_ORDER", order.getId(), order.getId(),
                 "procurement-service", "待审核采购订单已修改", Map.of("detailsChanged", details != null));
+        if (order.getOrderNumber() == null) order.setOrderNumber(existing.getOrderNumber());
+        order.setStatus(existing.getStatus());
+        if (details == null) order.setTotalAmount(existing.getTotalAmount());
         return true;
     }
 

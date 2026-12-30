@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -38,6 +39,23 @@ public class OrderIdempotencyService {
             createNew(order);
             return new Outcome(order, false);
         }
+        return writeOnce(key, order, false);
+    }
+
+    /** Only an approved replacement of the details uses the amendment path. */
+    @Transactional(rollbackFor = Exception.class)
+    public Outcome amend(String key, PurchaseOrderWithDetails order) {
+        var quote = order.getQuote();
+        if (!order.isQuoteRequired() || quote == null || quote.decisionId() == null
+                || quote.originalDecisionId() == null || quote.originalDecisionId().equals(quote.decisionId())
+                || !("agent-update:" + quote.decisionId()).equals(key)) {
+            throw new DocumentConflictException("QUOTE_REQUIRED", "修改明细需要原单和新报价，请重新比价并审批。");
+        }
+        return writeOnce(key, order, true);
+    }
+
+    private Outcome writeOnce(String key, PurchaseOrderWithDetails order, boolean amendment) {
+        String resourceType = amendment ? "PURCHASE_ORDER_UPDATE" : "PURCHASE_ORDER";
         String normalized = key.trim();
         if (normalized.length() > 128 || !normalized.matches("[A-Za-z0-9._:-]{8,128}")) {
             throw new BusinessException("Idempotency-Key 格式无效（需为 8-128 位安全字符）");
@@ -47,9 +65,9 @@ public class OrderIdempotencyService {
         try {
             jdbc.update("""
                 INSERT INTO api_idempotency(idempotency_key,request_hash,resource_type,status,expires_at)
-                VALUES (?,?,'PURCHASE_ORDER','RESERVED',NOW()+INTERVAL 1 DAY)
+                VALUES (?,?,?,'RESERVED',NOW()+INTERVAL 1 DAY)
                 ON DUPLICATE KEY UPDATE id=id
-                """, normalized, hash);
+                """, normalized, hash, resourceType);
         } catch (org.springframework.dao.PessimisticLockingFailureException locked) {
             throw new BusinessException("相同订单请求正在处理中，请稍后重试", locked);
         }
@@ -58,14 +76,14 @@ public class OrderIdempotencyService {
                        IF(updated_at <= NOW()-INTERVAL 2 MINUTE OR expires_at<=NOW(),1,0) AS stale
                 FROM api_idempotency WHERE idempotency_key=? FOR UPDATE
                 """, normalized);
-        if (!hash.equals(record.get("request_hash")) || !"PURCHASE_ORDER".equals(record.get("resource_type"))) {
+        if (!hash.equals(record.get("request_hash")) || !resourceType.equals(record.get("resource_type"))) {
             metrics.counter("chipsupply.idempotency.conflicts").increment();
             throw new BusinessException("同一 Idempotency-Key 不可用于不同的订单内容");
         }
         String status = String.valueOf(record.get("status"));
         if ("COMPLETED".equals(status)) return replay(record);
         if (!"RESERVED".equals(status)) {
-            if (!"PROCESSING".equals(status) || ((Number) record.get("stale")).intValue() != 1
+            if (amendment || !"PROCESSING".equals(status) || ((Number) record.get("stale")).intValue() != 1
                     || record.get("response_json") != null) {
                 throw new BusinessException("相同订单请求正在处理中，请稍后重试");
             }
@@ -76,25 +94,61 @@ public class OrderIdempotencyService {
                 return new Outcome(existing, true);
             }
         }
-        createNew(order);
+        if (amendment) {
+            amendPending(order);
+        } else {
+            createNew(order);
+        }
         complete(normalized, order);
-        metrics.counter("chipsupply.idempotency.created").increment();
+        metrics.counter(amendment ? "chipsupply.idempotency.updated" : "chipsupply.idempotency.created").increment();
         return new Outcome(order, false);
     }
 
     private void createNew(PurchaseOrderWithDetails order) {
+        var quote = order.isQuoteRequired() ? order.getQuote() : null;
         if (order.isQuoteRequired()) {
             verifyQuote(order);
+            if (quote.originalDecisionId() != null) {
+                throw new DocumentConflictException("QUOTE_CHANGED", "改单报价不能用于创建订单。");
+            }
             // The original request hash binds the quote. It is not part of the resulting order.
             order.setQuote(null);
         }
         if (!purchaseOrderService.createOrder(order)) throw new BusinessException(ResultCode.DATA_EXISTS);
+        if (quote != null && jdbc.update("""
+                UPDATE purchase_order SET agent_decision_id=?, agent_budget=?
+                WHERE id=? AND agent_decision_id IS NULL
+                """, quote.decisionId(), quote.budget(), order.getId()) != 1) {
+            throw new BusinessException("无法保存原始采购预算。");
+        }
+    }
+
+    private void amendPending(PurchaseOrderWithDetails order) {
+        var quote = order.getQuote();
+        record Original(String number, String decision, BigDecimal budget) {}
+        Original original = jdbc.query("""
+                SELECT order_number,agent_decision_id,agent_budget FROM purchase_order
+                WHERE id=? AND deleted=0 FOR UPDATE
+                """, rs -> rs.next() ? new Original(rs.getString(1), rs.getString(2), rs.getBigDecimal(3)) : null,
+                order.getId());
+        if (original == null || !quote.originalDecisionId().equals(original.decision()) || original.budget() == null) {
+            throw new DocumentConflictException("ORIGINAL_ORDER_REQUIRED", "无法核对原单和预算，未修改明细。");
+        }
+        verifyQuote(order);
+        if (quote.unitPrice().multiply(BigDecimal.valueOf(quote.quantity())).compareTo(original.budget()) > 0) {
+            throw new DocumentConflictException("ORIGINAL_BUDGET_EXCEEDED", "修改后金额超过原采购预算，未修改明细。");
+        }
+        order.setQuote(null);
+        if (!purchaseOrderService.updateById(order)) throw new BusinessException(ResultCode.DATA_NOT_EXISTS);
+        order.setOrderNumber(original.number());
+        order.setStatus(1);
     }
 
     private void verifyQuote(PurchaseOrderWithDetails order) {
         var quote = order.getQuote();
         var items = order.getOrderDetail();
-        if (quote == null || quote.expiresAtEpochMs() == null || quote.partQuoteRevision() == null
+        if (quote == null || quote.decisionId() == null || !quote.decisionId().matches("DEC-[A-Za-z0-9_-]{1,28}")
+                || quote.expiresAtEpochMs() == null || quote.partQuoteRevision() == null
                 || quote.supplierQuoteRevision() == null || items == null || items.size() != 1) {
             throw new DocumentConflictException("QUOTE_REQUIRED", "缺少已确认的单项报价，请重新比价并确认。");
         }
@@ -104,6 +158,11 @@ public class OrderIdempotencyService {
                 || item.getUnitPrice() == null || quote.unitPrice() == null
                 || item.getUnitPrice().compareTo(quote.unitPrice()) != 0) {
             throw new DocumentConflictException("QUOTE_CHANGED", "订单明细与确认的报价不一致，请重新比价并确认。");
+        }
+
+        if (quote.budget() != null && (quote.budget().scale() > 2 || quote.budget().signum() <= 0
+                || item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity())).compareTo(quote.budget()) > 0)) {
+            throw new DocumentConflictException("QUOTE_CHANGED", "明细超过本次报价预算，未写入订单。");
         }
 
         // A locking read sees the latest committed terms and protects them until the order commits.
@@ -138,11 +197,11 @@ public class OrderIdempotencyService {
                         && Objects.equals(rs.getString("specification"), quote.specification())
                         && Objects.equals(rs.getString("unit"), quote.unit()), item.getPartId()));
         if (System.currentTimeMillis() >= quote.expiresAtEpochMs()) {
-            throw new DocumentConflictException("QUOTE_EXPIRED", "报价已过期，未创建订单，请重新比价并确认。");
+            throw new DocumentConflictException("QUOTE_EXPIRED", "报价已过期，本次申请未执行，请重新比价并确认。");
         }
         if (!matches) {
             throw new DocumentConflictException("QUOTE_CHANGED",
-                    "物料、价格或供应条件已变化，未创建订单，请重新比价并确认。");
+                    "物料、价格或供应条件已变化，本次申请未执行，请重新比价并确认。");
         }
     }
 
