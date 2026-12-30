@@ -54,11 +54,37 @@ class FlywayMigrationMysqlTest {
     }
 
     private static Flyway flyway(String database) {
+        return migrations(database).load();
+    }
+
+    private static org.flywaydb.core.api.configuration.FluentConfiguration migrations(String database) {
         return Flyway.configure()
                 .dataSource(urlFor(database), System.getenv("CHIP_TEST_DB_USER"), System.getenv("CHIP_TEST_DB_PASSWORD"))
                 .locations("classpath:db/migration")
-                .baselineOnMigrate(false).baselineVersion("1")
-                .validateOnMigrate(true).cleanDisabled(true).load();
+                .baselineOnMigrate(false).baselineVersion("1").validateOnMigrate(true).cleanDisabled(true);
+    }
+
+    @Test
+    void upgradedQuotesRememberReversalsAndIgnoreUnrelatedEdits() throws Exception {
+        String database = createSchema("chip_quote_history_");
+        try {
+            migrations(database).target("3").load().migrate();
+            JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(
+                    urlFor(database), System.getenv("CHIP_TEST_DB_USER"), System.getenv("CHIP_TEST_DB_PASSWORD")));
+            jdbc.update("INSERT INTO supplier(id,supplier_code,name,status) VALUES(1,'S','Supplier',1)");
+            jdbc.update("INSERT INTO part(part_code,name,purchase_price,supplier_id) VALUES('P','Chip',10,1)");
+            flyway(database).migrate();
+            jdbc.update("UPDATE part SET purchase_price=19");
+            jdbc.update("UPDATE part SET purchase_price=10");
+            jdbc.update("UPDATE part SET description='notes', purchase_price=10");
+            jdbc.update("UPDATE supplier SET status=2");
+            jdbc.update("UPDATE supplier SET status=1");
+            jdbc.update("UPDATE supplier SET contact_person='Buyer'");
+            assertEquals(2L, jdbc.queryForObject("SELECT quote_revision FROM part", Long.class));
+            assertEquals(2L, jdbc.queryForObject("SELECT quote_revision FROM supplier", Long.class));
+        } finally {
+            dropSchema(database);
+        }
     }
 
     private static void assertUpgraded(JdbcTemplate jdbc) {

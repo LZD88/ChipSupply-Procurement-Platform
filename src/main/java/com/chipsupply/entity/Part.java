@@ -1,6 +1,8 @@
 package com.chipsupply.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -118,6 +120,12 @@ public class Part extends BaseEntity {
     private Integer leadTimeDays;
     public Integer getLeadTimeDays() { return leadTimeDays; }
     public void setLeadTimeDays(Integer value) { this.leadTimeDays = value; }
+
+    /** Managed by the quote trigger, never by a catalog update payload. */
+    @JsonIgnore
+    @TableField(value = "quote_revision", insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    private Long quoteRevision;
+    public Long getQuoteRevision() { return quoteRevision; }
 
     public Long getId() {
         return id;

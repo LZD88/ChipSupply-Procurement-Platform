@@ -94,7 +94,8 @@ public class OrderIdempotencyService {
     private void verifyQuote(PurchaseOrderWithDetails order) {
         var quote = order.getQuote();
         var items = order.getOrderDetail();
-        if (quote == null || quote.expiresAtEpochMs() == null || items == null || items.size() != 1) {
+        if (quote == null || quote.expiresAtEpochMs() == null || quote.partQuoteRevision() == null
+                || quote.supplierQuoteRevision() == null || items == null || items.size() != 1) {
             throw new DocumentConflictException("QUOTE_REQUIRED", "缺少已确认的单项报价，请重新比价并确认。");
         }
         var item = items.get(0);
@@ -110,6 +111,7 @@ public class OrderIdempotencyService {
                 SELECT p.part_code,p.name,p.model,p.manufacturer,p.manufacturer_part_number,p.package_type,
                        p.temperature_grade,p.specification,p.unit,
                        p.purchase_price,p.min_order_quantity,p.lead_time_days,p.supplier_id,
+                       p.quote_revision AS part_revision,s.quote_revision AS supplier_revision,
                        s.name AS supplier_name,s.credit_rating
                 FROM part p
                 JOIN supplier s ON s.id=p.supplier_id AND s.deleted=0 AND s.status=1
@@ -117,6 +119,8 @@ public class OrderIdempotencyService {
                 WHERE p.id=? AND p.deleted=0 AND p.purchase_price>0 AND p.min_order_quantity>0 AND p.lead_time_days>0
                 FOR SHARE
                 """, rs -> rs.next()
+                        && rs.getLong("part_revision") == quote.partQuoteRevision()
+                        && rs.getLong("supplier_revision") == quote.supplierQuoteRevision()
                         && rs.getBigDecimal("purchase_price").compareTo(quote.unitPrice()) == 0
                         && Objects.equals(rs.getLong("supplier_id"), quote.supplierId())
                         && Objects.equals(rs.getString("supplier_name"), quote.supplierName())

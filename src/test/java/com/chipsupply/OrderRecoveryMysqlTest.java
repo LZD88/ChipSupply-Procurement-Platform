@@ -89,7 +89,9 @@ class OrderRecoveryMysqlTest {
         var order = draft();
         order.setCreatedBy(null);
         order.setQuote(new OrderQuote(part, number, number, number, null, null, "QFN",
-                null, null, "片", supplier, number, "A", 1, 7, 10, new BigDecimal("2.00"), expiresAt));
+                null, null, "片", supplier, number, "A", 1, 7, 10, new BigDecimal("2.00"), expiresAt,
+                jdbc.queryForObject("SELECT quote_revision FROM part WHERE id=?", Long.class, part),
+                jdbc.queryForObject("SELECT quote_revision FROM supplier WHERE id=?", Long.class, supplier)));
         return order;
     }
 

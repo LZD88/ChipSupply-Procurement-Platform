@@ -31,7 +31,7 @@ public class DatabaseInitializer implements ApplicationRunner {
                 """, Integer.class);
         Integer migrationVersions = historyReady == null || historyReady == 0 ? 0 : jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT version) FROM flyway_schema_history
-                WHERE (success=1 OR type='BASELINE') AND version IN ('1','2','3')
+                WHERE (success=1 OR type='BASELINE') AND version IN ('1','2','3','4')
                 """, Integer.class);
         Integer baselineTables = jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT table_name) FROM information_schema.tables
@@ -50,6 +50,7 @@ public class DatabaseInitializer implements ApplicationRunner {
                 SELECT COUNT(*) FROM information_schema.columns
                 WHERE table_schema=DATABASE()
                   AND ((table_name='inventory' AND column_name='version')
+                    OR (table_name IN ('part','supplier') AND column_name='quote_revision')
                     OR (table_name='outbox_event' AND column_name IN
                         ('lease_token','lease_until','delivery_revision'))
                     OR (table_name='goods_receipt_batch_line' AND column_name='order_id'))
@@ -66,14 +67,21 @@ public class DatabaseInitializer implements ApplicationRunner {
                 WHERE constraint_schema=DATABASE() AND table_name='goods_receipt_batch_line'
                   AND constraint_name IN ('fk_receipt_batch_line_batch_order','fk_receipt_batch_line_detail_order')
                 """, Integer.class);
+        Integer quoteTriggers = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.triggers
+                WHERE trigger_schema=DATABASE() AND action_timing='BEFORE' AND event_manipulation='UPDATE'
+                  AND ((event_object_table='part' AND trigger_name='part_quote_revision')
+                    OR (event_object_table='supplier' AND trigger_name='supplier_quote_revision'))
+                """, Integer.class);
         boolean schemaComplete = baselineTables != null && baselineTables == 21
                 && baselineViews != null && baselineViews == 3
-                && runtimeColumns != null && runtimeColumns == 5
+                && runtimeColumns != null && runtimeColumns == 7
+                && quoteTriggers != null && quoteTriggers == 2
                 && runtimeIndexes != null && runtimeIndexes == 4
                 && receiptLineConstraints != null && receiptLineConstraints == 2;
-        boolean historyComplete = historyReady != 0 && migrationVersions != null && migrationVersions == 3;
+        boolean historyComplete = historyReady != 0 && migrationVersions != null && migrationVersions == 4;
         if (!schemaComplete || !historyComplete) {
-            throw new IllegalStateException("数据库迁移不完整：请启用 CHIP_FLYWAY_ENABLED=true 并完成 V1 至 V3 迁移后再写入种子数据。");
+            throw new IllegalStateException("数据库迁移不完整：请启用 CHIP_FLYWAY_ENABLED=true 并完成 V1 至 V4 迁移，检查报价触发器。");
         }
         if (!seedData) return;
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {

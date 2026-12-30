@@ -29,6 +29,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class QuoteCandidateController {
     private static final int MAX_CANDIDATES = 100;
+    private static final int ORDER_QUOTE_VERSION = 3;
 
     private final PartService partService;
     private final InventoryMapper inventoryMapper;
@@ -47,7 +48,7 @@ public class QuoteCandidateController {
                     "匹配的候选物料超过 " + MAX_CANDIDATES + " 个，请使用更精确的型号或料号。");
         }
         if (matches.isEmpty()) {
-            return Result.success(new QuoteCandidates(2, List.of(), Map.of(), Map.of()));
+            return Result.success(new QuoteCandidates(ORDER_QUOTE_VERSION, List.of(), Map.of(), Map.of()));
         }
 
         List<Long> partIds = matches.stream().map(Part::getId).toList();
@@ -58,13 +59,15 @@ public class QuoteCandidateController {
                         Inventory::getWarehouseLocation)
                 .in(Inventory::getPartId, partIds));
 
-        return Result.success(new QuoteCandidates(2,
+        return Result.success(new QuoteCandidates(ORDER_QUOTE_VERSION,
                 matches.stream().map(part -> new QuotePart(part.getId(), part.getPartCode(), part.getName(),
                         part.getModel(), part.getManufacturer(), part.getManufacturerPartNumber(),
                         part.getPackageType(), part.getTemperatureGrade(), part.getSpecification(), part.getUnit(),
-                        part.getPurchasePrice(), part.getSupplierId(), part.getMinOrderQuantity(), part.getLeadTimeDays())).toList(),
+                        part.getPurchasePrice(), part.getSupplierId(), part.getMinOrderQuantity(),
+                        part.getLeadTimeDays(), part.getQuoteRevision())).toList(),
                 suppliers.stream().collect(Collectors.toMap(Supplier::getId, supplier -> new QuoteSupplier(
-                        supplier.getId(), supplier.getName(), supplier.getCreditRating(), supplier.getStatus()))),
+                        supplier.getId(), supplier.getName(), supplier.getCreditRating(), supplier.getStatus(),
+                        supplier.getQuoteRevision()))),
                 inventories.stream().collect(Collectors.toMap(Inventory::getPartId, inventory -> new QuoteInventory(
                         inventory.getPartId(), inventory.getCurrentQuantity(), inventory.getSafetyStock(),
                         inventory.getWarehouseLocation())))));
@@ -102,9 +105,9 @@ public class QuoteCandidateController {
     public record QuotePart(Long id, String partCode, String name, String model, String manufacturer,
                             String manufacturerPartNumber, String packageType, String temperatureGrade,
                             String specification, String unit, BigDecimal purchasePrice,
-                            Long supplierId, Integer minOrderQuantity, Integer leadTimeDays) {}
+                            Long supplierId, Integer minOrderQuantity, Integer leadTimeDays, Long quoteRevision) {}
 
-    public record QuoteSupplier(Long id, String name, String creditRating, Integer status) {}
+    public record QuoteSupplier(Long id, String name, String creditRating, Integer status, Long quoteRevision) {}
 
     public record QuoteInventory(Long partId, Integer currentQuantity, Integer safetyStock, String warehouseLocation) {}
 }

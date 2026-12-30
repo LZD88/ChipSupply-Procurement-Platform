@@ -1,6 +1,8 @@
 package com.chipsupply.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -67,6 +69,12 @@ public class Supplier extends BaseEntity {
      * 1-合作中, 2-已终止, 3-审核中
      */
     private Integer status;
+
+    /** Managed by the quote trigger, never by a catalog update payload. */
+    @JsonIgnore
+    @TableField(value = "quote_revision", insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    private Long quoteRevision;
+    public Long getQuoteRevision() { return quoteRevision; }
 
     public Long getId() {
         return id;
