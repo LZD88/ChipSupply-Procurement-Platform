@@ -1,10 +1,12 @@
 package com.chipsupply.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
 import jakarta.validation.constraints.NotBlank;
@@ -30,6 +32,14 @@ public class PurchaseOrder extends BaseEntity {
     @NotBlank(message = "订单编号不能为空")
     @TableField("order_number")
     private String orderNumber;
+
+    /** Client precondition on edit. Only the database may advance it. */
+    @TableField(value = "order_revision", insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long orderRevision;
+
+    public Long getOrderRevision() { return orderRevision; }
+    public void setOrderRevision(Long orderRevision) { this.orderRevision = orderRevision; }
 
     /**
      * 订单总金额

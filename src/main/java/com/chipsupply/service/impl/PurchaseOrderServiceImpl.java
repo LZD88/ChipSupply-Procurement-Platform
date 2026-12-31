@@ -149,6 +149,12 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
         if (!OrderStatusEnum.PENDING_REVIEW.getCode().equals(existing.getStatus())) {
             throw new com.chipsupply.common.exception.DocumentConflictException("ORDER_STATE_CONFLICT", "订单进入审核后已锁定，请刷新后核对，不允许修改业务内容");
         }
+        boolean required = order instanceof PurchaseOrderWithDetails edit && edit.isRevisionRequired();
+        if ((required || order.getOrderRevision() != null)
+                && (order.getOrderRevision() == null || !order.getOrderRevision().equals(existing.getOrderRevision()))) {
+            throw new DocumentConflictException("ORDER_REVISION_CONFLICT",
+                    "订单已变更或缺少审批时的版本，未执行修改。请核对最新订单并重新确认。");
+        }
         checkStatus(order.getStatus());
         if (order.getStatus() != null && !order.getStatus().equals(existing.getStatus())) {
             throw new BusinessException(ResultCode.ORDER_STATUS_ERROR, "订单状态只能通过状态流转接口修改");
@@ -161,6 +167,7 @@ public class PurchaseOrderServiceImpl extends ServiceImpl<PurchaseOrderMapper, P
         order.setUpdateTime(LocalDateTime.now());
         // 直接更新主单，保留编号、原始下单时间和关联物流；明细只有明确传入才替换。
         if (!super.updateById(order)) return false;
+        order.setOrderRevision(existing.getOrderRevision() + 1);
         if (details != null) {
             orderDetailMapper.physicalDeleteByOrderId(order.getId());
             saveDetails(order.getId(), details);

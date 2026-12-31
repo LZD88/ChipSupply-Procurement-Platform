@@ -120,6 +120,7 @@ class OrderRecoveryMysqlTest {
         var first = original.getQuote();
         var id = controller.create(original, key, null, new MockHttpServletResponse(), agent).getData().getId();
         var changed = draft();
+        changed.setOrderRevision(controller.getById(id).getData().getOrderRevision());
         changed.setOrderNumber(null);
         changed.setCreatedBy(null);
         changed.getOrderDetail().get(0).setQuantity(20);
@@ -152,6 +153,26 @@ class OrderRecoveryMysqlTest {
             assertEquals(new BigDecimal("32.00"), result.getTotalAmount());
         }
         assertEquals(16, jdbc.queryForObject("SELECT quantity FROM order_detail WHERE order_id=?", Integer.class, id));
+    }
+
+    @Test void olderApprovalCannotReplaceAnEditEvenWhenTheValueIsRestored() {
+        var agent = new AuthenticatedUser(user, number, "AGENT", "contract");
+        var id = controller.create(approved(System.currentTimeMillis() + 60_000), key, null,
+                new MockHttpServletResponse(), agent).getData().getId();
+        var revision = controller.getById(id).getData().getOrderRevision();
+        assertNotNull(revision);
+        var edit = new PurchaseOrderWithDetails();
+        edit.setRemark("delayed");
+        assertEquals("ORDER_REVISION_CONFLICT", assertThrows(DocumentConflictException.class, () ->
+                controller.update(id, edit, null, new MockHttpServletResponse(), agent)).getReason());
+        edit.setOrderRevision(revision);
+        jdbc.update("UPDATE purchase_order SET order_number=? WHERE id=?", number + "-1", id);
+        jdbc.update("UPDATE purchase_order SET order_number=? WHERE id=?", number, id);
+        assertEquals("ORDER_REVISION_CONFLICT", assertThrows(DocumentConflictException.class, () ->
+                controller.update(id, edit, null, new MockHttpServletResponse(), agent)).getReason());
+        var current = controller.getById(id).getData();
+        assertNull(current.getRemark());
+        assertTrue(current.getOrderRevision() > revision);
     }
 
     @Test void agentCannotCreateWithoutAnUnexpiredQuoteEvenWithoutAKey() {

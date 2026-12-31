@@ -20,6 +20,8 @@ public class PurchaseOrderWithDetails extends PurchaseOrder {
     private OrderQuote quote;
     @JsonIgnore
     private boolean quoteRequired;
+    @JsonIgnore
+    private boolean revisionRequired;
 
     public OrderQuote getQuote() { return quote; }
     public void setQuote(OrderQuote quote) { this.quote = quote; }
@@ -27,6 +29,8 @@ public class PurchaseOrderWithDetails extends PurchaseOrder {
     /** Set only by the authenticated account policy, never from the request body. */
     public void requireQuote() { quoteRequired = true; }
     public boolean isQuoteRequired() { return quoteRequired; }
+    public void requireRevision() { revisionRequired = true; }
+    public boolean isRevisionRequired() { return revisionRequired; }
 
     public List<OrderDetailWithPart> getOrderDetail() {
         return orderDetail;

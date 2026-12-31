@@ -143,6 +143,7 @@ public class PurchaseOrderController {
         // 复制订单基本信息
         orderWithDetails.setId(order.getId());
         orderWithDetails.setOrderNumber(order.getOrderNumber());
+        orderWithDetails.setOrderRevision(order.getOrderRevision());
         orderWithDetails.setTotalAmount(order.getTotalAmount());
         orderWithDetails.setStatus(order.getStatus());
         orderWithDetails.setOrderTime(order.getOrderTime());

@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 public class AgentOrderPolicy {
 
     public void enforceCreate(PurchaseOrderWithDetails order, AuthenticatedUser user) {
+        order.setOrderRevision(null);
         if (!isAgent(user)) {
             order.setQuote(null);
             return;
@@ -38,6 +39,8 @@ public class AgentOrderPolicy {
             order.setQuote(null);
             return;
         }
+        // Check it only on the first write, after replaying any completed request.
+        order.requireRevision();
         if (order.getOrderNumber() != null || order.getTotalAmount() != null || order.getStatus() != null
                 || order.getOrderTime() != null || order.getActualDeliveryDate() != null
                 || order.getCreatedBy() != null || order.getDeleted() != null
