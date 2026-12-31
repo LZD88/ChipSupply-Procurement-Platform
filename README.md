@@ -87,15 +87,16 @@
 | `CHIP_LOGIN_ATTEMPT_WINDOW_SECONDS` | `900` | 登录尝试计数窗口 |
 | `SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES` | Spring 默认私网/回环 | 受信反向代理正则；公网代理部署必须显式配置，且不要直接暴露应用端口 |
 
-数据库由 Flyway 管理。空库执行 `V1` 至 `V5`，有迁移历史的库按顺序执行缺少的版本。升级前备份数据库，在隔离实例验证迁移，给大表变更留足时间和磁盘空间。
+数据库由 Flyway 管理。空库执行 `V1` 至 `V6`，有迁移历史的库按顺序执行缺少的版本。升级前备份数据库，在隔离实例验证迁移，给大表变更留足时间和磁盘空间。
 
 | 版本 | 变化与升级检查 |
 | --- | --- |
 | V3 | 事件领取与过期租约恢复各增加一个索引。 |
 | [V4](src/main/resources/db/migration/V4__quote_revisions.sql) | 为物料和供应商增加报价版本及更新触发器。迁移账号需有 `TRIGGER` 权限，启动账号应能在 `information_schema.triggers` 中查到这两个触发器。 |
 | [V5](src/main/resources/db/migration/V5__original_order_budget.sql) | 保存助手建单时的决策编号和预算。旧单不从备注推算预算，无法核实的订单不能由助手改明细。 |
+| [V6](src/main/resources/db/migration/V6__order_revision.sql) | 增加订单版本和更新触发器。若审批后有人修改过原单，助手的旧请求会被拦截。 |
 
-助手、MCP 与 ERP 使用配套的 [订单协议 3.0.0](contracts/platform.json)。升级期间暂停旧版本写单。确认迁移成功、两个触发器可见，再验证[下单和改单](docs/document-consistency.md)。旧决策缺少报价版本时需要重新比价。人工录单流程不变。
+助手、MCP 与 ERP 使用配套的 [订单协议 4.0.0](contracts/platform.json)。升级期间暂停旧版本写单。确认迁移成功、三个版本触发器可见，再验证[下单和改单](docs/document-consistency.md)。旧决策缺少报价版本时需要重新比价。未执行且缺少订单版本的旧改单需要重新确认。人工录单流程不变。
 
 非空且无迁移历史的旧库默认拒绝启动。旧库首次接入必须走变更单，由 DBA 核对结构后显式执行 Flyway `baseline`。应用不自动放行，不在业务启动时临时补列或补索引。迁移失败会阻止启动。
 

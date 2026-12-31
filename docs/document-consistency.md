@@ -17,6 +17,8 @@
 
 ## 历史数据与迁移
 
+[V6](../src/main/resources/db/migration/V6__order_revision.sql) 给已有订单设置初始版本 0。每次更新订单主表，`purchase_order_revision` 触发器递增版本，包括改号、改备注和替换明细。助手用 `GET /api/orders/get/{id}` 读取单号和 `orderRevision`，确认后原样提交该版本。缺少版本或版本已变时，ERP 返回 HTTP 409 和 `ORDER_REVISION_CONFLICT`，请重新核对并确认。已成功的同一幂等请求仍返回原结果。
+
 Flyway [V4](../src/main/resources/db/migration/V4__quote_revisions.sql) 在物料和供应商表上安装 `part_quote_revision`、`supplier_quote_revision` 两个更新触发器。价格从 10 元改到 19 元再恢复为 10 元，版本会增加两次。修改物料描述、供应商联系人不改变版本。
 
 [V5](../src/main/resources/db/migration/V5__original_order_budget.sql) 在 `purchase_order` 中增加 `agent_decision_id` 和 `agent_budget`。历史订单仍为空，不从备注或当前总额回填。人工创建的订单沿用 ERP 流程。迁移前检查权限和配套版本，见 [升级说明](../README.md#2-配置)。
